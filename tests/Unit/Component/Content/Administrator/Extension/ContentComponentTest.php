@@ -23,6 +23,13 @@ use Joomla\Tests\Unit\UnitTestCase;
  */
 class ContentComponentTest extends UnitTestCase
 {
+    /**
+     * Tests that the articles section maps to the article section in the administrator only.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function testArticlesSectionMapsToArticleOnlyInAdministrator(): void
     {
         $oldApplication = Factory::$application;

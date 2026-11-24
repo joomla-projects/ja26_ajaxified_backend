@@ -25,6 +25,13 @@ use Joomla\Tests\Unit\UnitTestCase;
  */
 class FieldsHelperTest extends UnitTestCase
 {
+    /**
+     * Tests that FieldsHelper::getListFilterValues() drops empty and non-scalar values but keeps zero.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function testListFilterValuesIgnoreEmptyAndNonScalarInputButKeepZero(): void
     {
         foreach ([new State(), new Registry()] as $state) {
@@ -38,6 +45,13 @@ class FieldsHelperTest extends UnitTestCase
         }
     }
 
+    /**
+     * Tests that FieldsHelper::applyListFilter() binds the field id and the selected values.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function testApplyListFilterBindsEachFieldAndItsSelectedValues(): void
     {
         $query = $this->getWorkingQuery();
@@ -61,6 +75,13 @@ class FieldsHelperTest extends UnitTestCase
         ], array_values(array_map(static fn ($bound) => $bound->dataType, $query->getBounded())));
     }
 
+    /**
+     * Tests that FieldsHelper::applyListFilter() does not change the query without selected values.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function testEmptySelectionDoesNotChangeTheQuery(): void
     {
         $query = $this->getWorkingQuery();
@@ -72,6 +93,13 @@ class FieldsHelperTest extends UnitTestCase
         $this->assertSame([], $query->getBounded());
     }
 
+    /**
+     * Returns a query for a list of items.
+     *
+     * @return  MysqliQuery
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     private function getWorkingQuery(): MysqliQuery
     {
         $db = $this->createStub(DatabaseInterface::class);

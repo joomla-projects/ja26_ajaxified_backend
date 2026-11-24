@@ -305,7 +305,7 @@ final class Fields extends CMSPlugin implements SubscriberInterface
         if ($this->getApplication()->isClient('administrator') && str_ends_with($context, '.filter')) {
             $filterContext = substr($context, 0, -7);
 
-            // Custom-field filters belong to administrator lists, not modal item selectors.
+            // Modal item selectors do not get custom field filters
             if (\in_array('modal', explode('.', $filterContext), true)) {
                 return;
             }

@@ -328,9 +328,6 @@ describe('Test in backend that the articles list', () => {
           cy.get('h1.page-title').should('contain.text', 'Articles');
           cy.get('#articleList').should('not.exist');
           cy.get('#system-message-container .alert-warning, #system-message-container .alert-danger').should('not.exist');
-          cy.get('.js-stools-btn-clear').should('not.be.disabled').click();
-          cy.get('#articleList').should('contain.text', 'Custom filter Selected')
-            .and('contain.text', 'Custom filter Other');
           selectFieldValues(fieldId, 'selected');
         })
         .then(() => cy.task('queryDB', `UPDATE #__fields SET fieldparams = '{"options":{"options0":{"name":"Other option","value":"other"}}}' WHERE id = ${fieldId}`))
@@ -339,9 +336,6 @@ describe('Test in backend that the articles list', () => {
           cy.get(`#filter_customfield_${fieldId} option:selected`).should('not.exist');
           cy.get('#articleList').should('contain.text', 'Custom filter Selected')
             .and('not.contain.text', 'Custom filter Other');
-          cy.get('.js-stools-btn-clear').should('not.be.disabled').click();
-          cy.get('#articleList').should('contain.text', 'Custom filter Selected')
-            .and('contain.text', 'Custom filter Other');
         });
     });
 

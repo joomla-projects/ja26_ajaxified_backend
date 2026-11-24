@@ -262,11 +262,11 @@ class FieldsHelper
     }
 
     /**
-     * Returns fields which can be used as administrator list filters.
+     * Returns the fields which can be used as administrator list filters.
      *
-     * getFields() shares a request-static model and may retain the language of an earlier item lookup.
+     * The fields model of getFields() is shared within the request and keeps the language of an earlier item lookup.
      *
-     * @param   string  $context  The custom-field context.
+     * @param   string  $context  The context of the fields.
      *
      * @return  array
      *
@@ -293,9 +293,9 @@ class FieldsHelper
     }
 
     /**
-     * Returns non-empty scalar selections for one custom-field filter.
+     * Returns the non-empty values of a list filter.
      *
-     * @param   mixed  $value  The selection read from the known list model state key.
+     * @param   mixed  $value  The filter value from the model state.
      *
      * @return  array
      *
@@ -310,9 +310,9 @@ class FieldsHelper
     }
 
     /**
-     * Adds opted-in selection fields to an administrator list filter form.
+     * Adds the opted-in fields as filters to an administrator list filter form.
      *
-     * @param   string  $context  The custom-field context.
+     * @param   string  $context  The context of the fields.
      * @param   Form    $form     The filter form.
      *
      * @return  void
@@ -336,9 +336,11 @@ class FieldsHelper
 
             $filterField         = clone $field;
             $filterField->params = clone $field->params;
-            // Keep viewable fields available without inheriting the group's edit read-only setting.
+
+            // Show the field when the user cannot edit it, without loading the group setting
             $filterField->params->set('display_readonly', '1');
-            // Editable In controls edit forms; opted-in site fields also provide administrator filters.
+
+            // Editable In only applies to edit forms
             $filterField->params->set('show_on', '2');
 
             $xml      = new \DOMDocument('1.0', 'UTF-8');
@@ -360,17 +362,24 @@ class FieldsHelper
             $node->setAttribute('multiple', 'true');
             $node->setAttribute('layout', 'joomla.form.field.list-fancy-select');
             $node->setAttribute('class', 'js-select-submit-on-change');
-            // A filter selection is optional even when the edit field is required.
-            $node->setAttribute('required', 'false');
-            // Edit permissions must not disable a filter the user is allowed to view.
-            $node->removeAttribute('disabled');
-            // An edit field's read-only setting must not prevent filtering.
-            $node->removeAttribute('readonly');
-            // Edit-form dependencies do not apply to independent list filters.
-            $node->removeAttribute('showon');
             $node->setAttribute('hint', '- ' . Text::_($node->getAttribute('label')) . ' -');
 
-            // An edit default must not select a list filter on first load.
+            // A filter is never required
+            $node->setAttribute('required', 'false');
+
+            // Users who cannot edit the value can still filter by it
+            $node->removeAttribute('disabled');
+
+            // A read-only edit field can still be used as a filter
+            $node->removeAttribute('readonly');
+
+            // Showon conditions only apply to edit forms
+            $node->removeAttribute('showon');
+
+            // The header of a list field would add an empty option
+            $node->removeAttribute('header');
+
+            // Do not preselect the default value
             if ($default = $node->getElementsByTagName('default')->item(0)) {
                 $node->removeChild($default);
             }
@@ -380,12 +389,12 @@ class FieldsHelper
     }
 
     /**
-     * Adds a correlated custom-field value filter to a list query.
+     * Adds a filter on the values of a field to a list query.
      *
-     * @param   QueryInterface  $query             The host list query.
-     * @param   integer         $fieldId           The custom-field ID.
-     * @param   array           $values            The selected option values.
-     * @param   string          $itemIdExpression  The host item ID cast to a string by the caller.
+     * @param   QueryInterface  $query             The list query.
+     * @param   integer         $fieldId           The field id.
+     * @param   array           $values            The selected values.
+     * @param   string          $itemIdExpression  The item id of the list query, cast to a string.
      *
      * @return  void
      *
