@@ -88,14 +88,14 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $application->method('getDocument')->willReturn($document);
         self::registerSourceAssetManifests(
             $document->getWebAssetManager()->getRegistry(),
-            ['system', 'com_autosave', 'com_categories']
+            ['system', 'plg_system_autosave', 'com_categories']
         );
         $helper->configure($application, $document, $user, $form, $item, [
             'context' => 'com_categories.category', 'formId' => 'item-form', 'statusId' => 'category-autosave-status',
 
             'saveTasks' => ['category.apply', 'category.save'],
         ]);
-        $configuration = $document->getScriptOptions('com_autosave.forms')['item-form'];
+        $configuration = $document->getScriptOptions('plg_system_autosave.forms')['item-form'];
         $this->assertSame($expectedInterval, $configuration['interval']);
         $this->assertSame($available, $configuration['available']);
         $this->assertSame('Native validation-error value', $form->getValue('title'));
@@ -189,7 +189,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         } finally {
             $this->db->setMonitor(null);
         }
-        $configuration = $document->getScriptOptions('com_autosave.forms')['item-form'];
+        $configuration = $document->getScriptOptions('plg_system_autosave.forms')['item-form'];
         $this->assertFalse($configuration['available']);
         $this->assertSame('draft_limit_reached', $configuration['errorCode']);
         $this->assertArrayNotHasKey('draftId', $configuration);
@@ -246,10 +246,10 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
                 'context' => 'com_content.article', 'formId' => $id, 'statusId' => $id . '-status', 'saveTasks' => ['article.save'],
             ]));
         }
-        $before = $document->getScriptOptions('com_autosave.forms');
+        $before = $document->getScriptOptions('plg_system_autosave.forms');
         $this->assertNotSame($before['first']['draftId'], $before['second']['draftId']);
         $this->assertFalse($helper->configure($app, $document, $user, $form, (object) [], ['formId' => 'first']));
-        $this->assertSame($before, $document->getScriptOptions('com_autosave.forms'));
+        $this->assertSame($before, $document->getScriptOptions('plg_system_autosave.forms'));
         $this->assertSame(2, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts')->loadResult());
     }
 
@@ -270,7 +270,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         if (!$assetsAvailable) {
             $registry = $document->getWebAssetManager()->getRegistry();
             self::primeAutosaveAssetRegistry($registry);
-            $registry->remove('script', 'com_autosave.draft-form');
+            $registry->remove('script', 'plg_system_autosave.draft-form');
         }
         $form = new \Joomla\CMS\Form\Form('native.lifecycle', ['control' => 'jform']);
         $form->load('<form><fieldset><field name="title" type="text"/></fieldset></form>');
@@ -330,7 +330,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         }
         $names = array_map(static fn ($button) => $button->getName(), $toolbar->getItems());
         $this->assertSame($assetsAvailable ? ['save', 'cancel', 'autosave-status', 'help'] : ['save', 'cancel', 'help'], $names);
-        $configuration = $document->getScriptOptions('com_autosave.forms');
+        $configuration = $document->getScriptOptions('plg_system_autosave.forms');
         if ($assetsAvailable) {
             $this->assertTrue(reset($configuration)['available']);
         } else {
@@ -440,14 +440,14 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         }
         $this->assertSame('Local validation-error value', $form->getValue('title'));
         $this->assertSame($serviceAvailable, $view->autosaveEnabled);
-        $options = $document->getScriptOptions('com_autosave.forms');
+        $options = $document->getScriptOptions('plg_system_autosave.forms');
         if ($serviceAvailable) {
             $this->assertSame([$formId], array_keys($options));
             $this->assertTrue($options[$formId]['available']);
             $this->assertSame($context, $options[$formId]['context']);
             $this->assertSame($view->autosaveStatusId, $options[$formId]['statusId']);
             $this->assertSame($tasks, $options[$formId]['saveTasks']);
-            $this->assertContains('com_autosave.draft-form', array_keys($document->getWebAssetManager()->getAssets('script', true)));
+            $this->assertContains('plg_system_autosave.draft-form', array_keys($document->getWebAssetManager()->getAssets('script', true)));
         } else {
             $this->assertSame([], $options);
         }
@@ -520,7 +520,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         );
         $this->assertSame(0, $lookups);
         $this->assertFalse($view->autosaveEnabled);
-        $this->assertSame([], $document->getScriptOptions('com_autosave.forms'));
+        $this->assertSame([], $document->getScriptOptions('plg_system_autosave.forms'));
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts')->loadResult());
     }
 
@@ -564,7 +564,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $factory           = new ContainerAwareToolbarFactory();
         $factory->setContainer(new Container());
         $document->setToolbar('toolbar', new Toolbar('toolbar', $factory));
-        self::registerSourceAssetManifests($document->getWebAssetManager()->getRegistry(), ['system', 'com_autosave', $component]);
+        self::registerSourceAssetManifests($document->getWebAssetManager()->getRegistry(), ['system', 'plg_system_autosave', $component]);
 
         return [$app, $user, $dispatcher, $document];
     }

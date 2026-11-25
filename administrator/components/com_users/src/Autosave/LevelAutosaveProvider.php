@@ -9,6 +9,7 @@
 
 namespace Joomla\Component\Users\Administrator\Autosave;
 
+use Joomla\CMS\Access\Access;
 use Joomla\CMS\Autosave\AutosaveException;
 use Joomla\CMS\Autosave\DraftModel;
 use Joomla\CMS\Autosave\DraftProjection;
@@ -16,7 +17,6 @@ use Joomla\CMS\Autosave\DraftProviderInterface;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
 use Joomla\CMS\User\User;
-use Joomla\Component\Users\Administrator\Helper\UsersHelper;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -101,12 +101,39 @@ final class LevelAutosaveProvider implements DraftProviderInterface
         if (!$user->authorise('core.admin', 'com_users')) {
             throw new AutosaveException('forbidden', 'Native administrator access is denied.');
         }
-        if (!UsersHelper::canEditViewLevel($user, (array) ($item->rules ?? []))) {
+        if (!$this->canEditRules($user, (array) ($item->rules ?? []))) {
             throw new AutosaveException('forbidden', 'A protected administrator group is unavailable.');
         }
         if (!(empty($item->id) ? ($user->authorise('core.create', $component) || \count($user->getAuthorisedCategories($component, 'core.create')) > 0) : $user->authorise('core.edit', $component))) {
             throw new AutosaveException('forbidden', 'The native form cannot be edited by this user.');
         }
         DraftModel::assertCheckout($item, $user, 'The record is checked out by another user.');
+    }
+
+    /**
+     * Check that a user who is not a Super User does not draft a view level containing a Super User group.
+     *
+     * Unlike LevelController::allowEdit(), every group is checked and not only the first one.
+     *
+     * @param   User   $user   The current user.
+     * @param   array  $rules  The group IDs of the view level.
+     *
+     * @return  boolean
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function canEditRules(User $user, array $rules): bool
+    {
+        if ($user->authorise('core.admin')) {
+            return true;
+        }
+
+        foreach ($rules as $group) {
+            if (Access::checkGroup((int) $group, 'core.admin')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

@@ -74,14 +74,11 @@ final class OverrideAutosaveProvider implements DraftProviderInterface
         $target = $target === '' ? null : $this->key($target);
         $this->authorize($user, $target);
         $fields = DraftProjection::describe($form, self::KEYS);
-        // This key-level snapshot was captured by the same native read as the rendered values.
-        $canonical = $item->draftRevision ?? null;
-        if (
-            $target !== null && (!\is_array($canonical) || !\array_key_exists('site', $canonical)
-            || !\array_key_exists('administrator', $canonical))
-        ) {
-            throw new AutosaveException('target_not_found', 'The native override revision is unavailable.');
-        }
+        $values = [
+            'key'      => (string) ($item->key ?? ''),
+            'override' => (string) ($item->override ?? ''),
+            'both'     => !empty($item->both) ? '1' : '0',
+        ];
 
         return [
             'context'  => $this->getContext(),
@@ -90,14 +87,10 @@ final class OverrideAutosaveProvider implements DraftProviderInterface
             'version'  => 1,
             'fields'   => $fields,
             'revision' => $target === null ? null : hash('sha256', json_encode(
-                [$target, $scope, $canonical],
+                [$target, $scope, $values],
                 JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
             )),
-            'values' => [
-                'key'      => (string) ($item->key ?? ''),
-                'override' => (string) ($item->override ?? ''),
-                'both'     => !empty($item->both) ? '1' : '0',
-            ],
+            'values'   => $values,
             'excluded' => array_values(array_diff(self::KEYS, array_keys($fields))),
         ];
     }
@@ -114,8 +107,8 @@ final class OverrideAutosaveProvider implements DraftProviderInterface
         $model = $this->factory->createModel('Override', 'Administrator', ['ignore_request' => true]);
         $model->setState('filter.client', $scope['client']);
         $model->setState('filter.language', $scope['language']);
-        // An explicit empty key is a creation, never the request's unrelated id.
-        $item = $model->getItem($target ?? '');
+        // OverrideModel::getItem() reads the request id for an empty key, so a new override is built here.
+        $item = $target === null ? (object) ['key' => '', 'override' => '', 'both' => false] : $model->getItem($target);
         if (!$item || ($target !== null && (string) ($item->key ?? '') !== $target)) {
             throw new AutosaveException('target_not_found', 'The native override was not found.');
         }

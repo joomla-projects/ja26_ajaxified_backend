@@ -18,6 +18,7 @@ use Joomla\Component\Categories\Administrator\Model\CategoryModel;
 use Joomla\Component\Languages\Administrator\Autosave\OverrideAutosaveProvider;
 use Joomla\Component\Languages\Administrator\Model\OverrideModel;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Prepared forms and saved item values without item writes during draft operations.
@@ -55,8 +56,7 @@ class NativeDraftProvidersTest extends UnitTestCase
     private function override(): object
     {
         return (object) ['key' => 'COM_EXAMPLE', 'override' => 'Canonical', 'both' => false,
-            'client'           => 'site', 'language' => 'en-GB',
-            'draftRevision'    => ['site' => 'Canonical', 'administrator' => 'Different']];
+            'client'           => 'site', 'language' => 'en-GB'];
     }
 
     public function testCategoryUsesCanonicalSelectedFieldsAndIgnoresTreeBookkeeping(): void
@@ -93,7 +93,7 @@ class NativeDraftProvidersTest extends UnitTestCase
             $states[$key] = $value;
         });
         $model->method('getItem')->with(42)->willReturn($item);
-        $model->method('getForm')->with($this->isType('array'), false)->willReturn($this->form('com_categories', 'category'));
+        $model->method('getForm')->with($this->isArray(), false)->willReturn($this->form('com_categories', 'category'));
         $factory = $this->createMock(MVCFactoryInterface::class);
         $factory->method('createModel')->with('Category', 'Administrator', ['ignore_request' => true])->willReturn($model);
         $current = (new CategoryAutosaveProvider($factory))->read(
@@ -106,7 +106,7 @@ class NativeDraftProvidersTest extends UnitTestCase
         $this->assertSame(42, $states['category.id']);
     }
 
-    /** @dataProvider deniedCategoryCases */
+    #[DataProvider('deniedCategoryCases')]
     public function testCategoryRechecksNativeAuthorityAndCheckout(array $denied, array $changes, string $code): void
     {
         $item = (object) array_replace((array) $this->category(), $changes);
@@ -161,9 +161,10 @@ class NativeDraftProvidersTest extends UnitTestCase
         $this->assertSame($first['revision'], $provider->describe($form, $item, $this->user())['revision']);
         $item->unrelatedFileEntry = 'changed';
         $this->assertSame($first['revision'], $provider->describe($form, $item, $this->user())['revision']);
-        $item->draftRevision['administrator'] = 'Another different value';
+        $item->override = 'Saved elsewhere';
         $this->assertNotSame($first['revision'], $provider->describe($form, $item, $this->user())['revision']);
-        $item->draftRevision['administrator'] = null;
+        $item->override = 'Canonical';
+        $item->both     = true;
         $this->assertNotSame($first['revision'], $provider->describe($form, $item, $this->user())['revision']);
     }
 
@@ -176,7 +177,7 @@ class NativeDraftProvidersTest extends UnitTestCase
             $states[$key] = $value;
         });
         $model->expects($this->once())->method('getItem')->with('COM_EXAMPLE')->willReturn($this->override());
-        $model->method('getForm')->with($this->isType('array'), false)->willReturn($this->form('com_languages', 'override'));
+        $model->method('getForm')->with($this->isArray(), false)->willReturn($this->form('com_languages', 'override'));
         $factory = $this->createMock(MVCFactoryInterface::class);
         $factory->method('createModel')->with('Override', 'Administrator', ['ignore_request' => true])->willReturn($model);
         $descriptor = (new OverrideAutosaveProvider($factory))->read(
@@ -203,7 +204,7 @@ class NativeDraftProvidersTest extends UnitTestCase
         DraftProjection::normalize(['both' => 'false'], $descriptor['fields']);
     }
 
-    /** @dataProvider deniedOverrideCases */
+    #[DataProvider('deniedOverrideCases')]
     public function testOverrideDeniesWrongScopeIdentityAndNativePermission(array $changes, array $denied, string $code): void
     {
         $item = (object) array_replace((array) $this->override(), $changes);
@@ -220,46 +221,57 @@ class NativeDraftProvidersTest extends UnitTestCase
         }
     }
 
-    public function testNativeOverrideReadHonoursExplicitEmptyAndZeroKeysWithoutRequestFallback(): void
+    /**
+     * A new override is never read through OverrideModel::getItem(), which falls back to the request id.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function testOverrideCreationIsNotReadFromTheRequest(): void
     {
-        $previous = \Joomla\CMS\Factory::$application;
-        $input    = $this->createMock(\Joomla\Input\Input::class);
-        $input->expects($this->never())->method('get');
-        $application = $this->createMock(\Joomla\CMS\Application\CMSApplication::class);
-        $application->method('getInput')->willReturn($input);
-        \Joomla\CMS\Factory::$application = $application;
-        try {
-            $model = new OverrideModel(['ignore_request' => true], $this->createMock(MVCFactoryInterface::class));
-            $model->setState('filter.client', 'site');
-            $model->setState('filter.language', 'autosave-unused-fixture');
-            foreach (['', '0'] as $key) {
-                $item = $model->getItem($key);
-                $this->assertSame($key, $item->key);
-                $this->assertFalse($item->both);
-                $this->assertSame(['site' => null, 'administrator' => null], $item->draftRevision);
-            }
-        } finally {
-            \Joomla\CMS\Factory::$application = $previous;
-        }
+        $model = $this->createMock(OverrideModel::class);
+        $model->expects($this->never())->method('getItem');
+        $model->method('getForm')->with($this->isArray(), false)->willReturn($this->form('com_languages', 'override'));
+        $factory = $this->createMock(MVCFactoryInterface::class);
+        $factory->method('createModel')->willReturn($model);
+
+        $descriptor = (new OverrideAutosaveProvider($factory))->read(
+            ['context' => 'com_languages.override', 'target_id' => null, 'scope' => ['client' => 'site', 'language' => 'en-GB']],
+            $this->user()
+        );
+
+        $this->assertNull($descriptor['target']);
+        $this->assertNull($descriptor['revision']);
+        $this->assertSame(['key' => '', 'override' => '', 'both' => '0'], $descriptor['values']);
     }
 
-    public function testMissingPrimaryOverrideKeepsItsSourceIdentityAndRecoverableRevision(): void
+    /**
+     * An override key that is missing from its client file is reported as not found.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function testOverrideMissingFromItsClientIsNotFound(): void
     {
-        $provider            = new OverrideAutosaveProvider($this->createMock(MVCFactoryInterface::class));
-        $item                = $this->override();
-        $item->override      = '';
-        $item->both          = false;
-        $item->draftRevision = ['site' => null, 'administrator' => 'Old value'];
-        $descriptor          = $provider->describe($this->form('com_languages', 'override'), $item, $this->user());
-        $this->assertSame('COM_EXAMPLE', $descriptor['target']);
-        $this->assertSame('', $descriptor['values']['override']);
-        $this->assertNotNull($descriptor['revision']);
-        $item->draftRevision['site'] = 'Reappeared';
-        $this->assertNotSame($descriptor['revision'], $provider->describe(
-            $this->form('com_languages', 'override'),
-            $item,
-            $this->user()
-        )['revision']);
+        $missing           = $this->override();
+        $missing->key      = '';
+        $missing->override = '';
+        $model             = $this->createMock(OverrideModel::class);
+        $model->method('getItem')->with('COM_EXAMPLE')->willReturn($missing);
+        $factory = $this->createMock(MVCFactoryInterface::class);
+        $factory->method('createModel')->willReturn($model);
+
+        try {
+            (new OverrideAutosaveProvider($factory))->read(
+                ['context' => 'com_languages.override', 'target_id' => 'COM_EXAMPLE', 'scope' => ['client' => 'site', 'language' => 'en-GB']],
+                $this->user()
+            );
+            $this->fail('A missing override must not be read');
+        } catch (AutosaveException $exception) {
+            $this->assertSame('target_not_found', $exception->getErrorCode());
+        }
     }
 
     public static function deniedOverrideCases(): array

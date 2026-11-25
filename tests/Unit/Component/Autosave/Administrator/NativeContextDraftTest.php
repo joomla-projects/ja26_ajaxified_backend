@@ -18,6 +18,7 @@ use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
 use Joomla\CMS\User\User;
 use Joomla\Input\Input;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class NativeContextDraftTest extends UnitTestCase
 {
@@ -119,7 +120,7 @@ class NativeContextDraftTest extends UnitTestCase
         return [new $providerClass($factory), $form, $item, $model];
     }
 
-    /** @dataProvider contexts */
+    #[DataProvider('contexts')]
     public function testCanonicalProjectionAndMeaningfulRevision(string $component, string $entity, string $first, string $editAsset): void
     {
         [$provider, $form, $item] = $this->fixture($component, $entity);
@@ -136,19 +137,26 @@ class NativeContextDraftTest extends UnitTestCase
         $this->assertNotSame($descriptor['revision'], $provider->describe($form, $item, $this->user())['revision']);
     }
 
-    /** @dataProvider contexts */
+    #[DataProvider('contexts')]
     public function testBoundNativeReadNeverPerformsCanonicalWrites(string $component, string $entity, string $first, string $editAsset): void
     {
         [$provider, $form, $item, $model] = $this->fixture($component, $entity);
         $descriptor                       = $provider->describe($form, $item, $this->user());
-        $model->expects($this->atLeastOnce())->method('setState')->withConsecutive([strtolower($entity) . '.id', 42]);
+        $states                           = [];
+        $model->expects($this->atLeastOnce())->method('setState')
+            ->willReturnCallback(static function (string $property, mixed $value = null) use (&$states) {
+                $states[] = [$property, $value];
+
+                return null;
+            });
         $current = $provider->read(['context' => $descriptor['context'], 'target_id' => '42', 'scope' => $descriptor['scope']], $this->user());
+        $this->assertSame([strtolower($entity) . '.id', 42], $states[0]);
         $this->assertSame($descriptor['scope'], $current['scope']);
         $this->assertSame($descriptor['values'][$first], $current['values'][$first]);
         $this->assertSame($descriptor['revision'], $current['revision']);
     }
 
-    /** @dataProvider contexts */
+    #[DataProvider('contexts')]
     public function testNativeDenialAndCheckoutRemainAuthoritative(string $component, string $entity, string $first, string $editAsset): void
     {
         [$provider, $form, $item] = $this->fixture($component, $entity);
@@ -167,7 +175,7 @@ class NativeContextDraftTest extends UnitTestCase
         }
     }
 
-    /** @dataProvider contexts */
+    #[DataProvider('contexts')]
     public function testCreationAndForeignScope(string $component, string $entity, string $first, string $editAsset): void
     {
         [$provider, $form, $item] = $this->fixture($component, $entity);
@@ -224,7 +232,7 @@ class NativeContextDraftTest extends UnitTestCase
         }
     }
 
-    /** @dataProvider contexts */
+    #[DataProvider('contexts')]
     public function testMalformedIdentityCannotReachTheNativeModel(string $component, string $entity, string $first, string $editAsset): void
     {
         [$provider] = $this->fixture($component, $entity);
@@ -278,6 +286,25 @@ class NativeContextDraftTest extends UnitTestCase
         $item->id = 42;
         $this->expectException(AutosaveException::class);
         $provider->describe($form, $item, $this->user());
+    }
+
+    /**
+     * A new step is read with the tour stored in its draft, not the tour held in the session.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function testNewStepUsesTheTourOfItsDraft(): void
+    {
+        [$provider, , $item] = $this->fixture('com_guidedtours', 'Step');
+        $item->id            = 0;
+        $item->tour_id       = 99;
+
+        $descriptor = $provider->read(['context' => 'com_guidedtours.step', 'target_id' => null, 'scope' => ['tour_id' => '12']], $this->user());
+
+        $this->assertNull($descriptor['target']);
+        $this->assertSame(['tour_id' => '12'], $descriptor['scope']);
     }
 
     public static function contexts(): array

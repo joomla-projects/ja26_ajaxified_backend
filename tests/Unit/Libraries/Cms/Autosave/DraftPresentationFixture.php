@@ -68,7 +68,7 @@ trait DraftPresentationFixture
         parent::tearDown();
     }
 
-    private function output(string $part): \DOMXPath
+    private function renderLayoutPart(string $part): \DOMXPath
     {
         $document = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
@@ -90,17 +90,17 @@ trait DraftPresentationFixture
 
     private static function primeAutosaveAssetRegistry(WebAssetRegistry $registry): void
     {
-        $registry->addRegistryFile('media/com_autosave/joomla.asset.json');
-        self::registerSourceAssetManifests($registry, ['com_autosave']);
-        $registry->get('script', 'com_autosave.draft-form');
+        $registry->addRegistryFile('media/plg_system_autosave/joomla.asset.json');
+        self::registerSourceAssetManifests($registry, ['plg_system_autosave']);
+        $registry->get('script', 'plg_system_autosave.draft-form');
     }
 
     private function document(): HtmlDocument
     {
         $registry = new WebAssetRegistry();
-        $registry->addRegistryFile('media/com_autosave/joomla.asset.json');
+        $registry->addRegistryFile('media/plg_system_autosave/joomla.asset.json');
 
-        self::registerSourceAssetManifests($registry, ['system', 'com_autosave']);
+        self::registerSourceAssetManifests($registry, ['system', 'plg_system_autosave']);
 
         return new HtmlDocument(['webAssetManager' => new WebAssetManager($registry)]);
     }

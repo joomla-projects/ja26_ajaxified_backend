@@ -10,7 +10,7 @@ describe('Native Language Override draft protection', () => {
     `/administrator/index.php?option=com_languages&view=override&layout=edit&id=${source}&filter_language=en-GB&filter_client=${client}&language_client=en-GB${client}`,
   );
   const remember = () => cy.window().then((win) => {
-    const binding = win.Joomla.getOptions('com_autosave.forms')['override-form'];
+    const binding = win.Joomla.getOptions('plg_system_autosave.forms')['override-form'];
     expect(binding.available).to.equal(true);
     ids.push(binding.draftId);
   });

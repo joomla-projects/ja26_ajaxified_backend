@@ -21,12 +21,11 @@ use Joomla\Database\DatabaseInterface;
 use Joomla\DI\Container;
 use Joomla\DI\ServiceProviderInterface;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class ComponentRegistrationTest extends UnitTestCase
 {
-    /**
-     * @dataProvider components
-     */
+    #[DataProvider('components')]
     public function testActualServicesRegisterOnlyTheirDeclaredProviders(string $name, array $entities): void
     {
         $option    = 'com_' . strtolower($name);

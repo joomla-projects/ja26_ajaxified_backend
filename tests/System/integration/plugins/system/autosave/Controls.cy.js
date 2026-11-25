@@ -14,9 +14,9 @@ describe('Draft recovery through real browser controls', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     cy.window().then(async (win) => {
       document = win.document;
-      draftId = win.Joomla.getOptions('com_autosave.forms')['item-form'].draftId;
+      draftId = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].draftId;
 
-      controls = await win.Function('url', 'return import(url)')(new URL('media/com_autosave/js/draft-controls.js', win.Joomla.getOptions('system.paths').rootFull).href);
+      controls = await win.Function('url', 'return import(url)')(new URL('media/plg_system_autosave/js/draft-controls.js', win.Joomla.getOptions('system.paths').rootFull).href);
       container = document.createElement('div');
       document.body.append(container);
     });

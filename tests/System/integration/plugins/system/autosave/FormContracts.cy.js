@@ -13,11 +13,11 @@ describe('Draft binding on the real native Article form', () => {
 
   const remount = async (fields, prepare = () => {}, overrides = {}) => {
     application.dispatchEvent(new application.Event('pagehide'));
-    const configuration = application.Joomla.getOptions('com_autosave.forms')['item-form'];
+    const configuration = application.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
     const form = application.document.getElementById('item-form');
     prepare(form);
 
-    const { default: mount } = await application.Function('url', 'return import(url)')(new URL('media/com_autosave/js/draft-form.js', application.Joomla.getOptions('system.paths').rootFull).href);
+    const { default: mount } = await application.Function('url', 'return import(url)')(new URL('media/plg_system_autosave/js/draft-form.js', application.Joomla.getOptions('system.paths').rootFull).href);
     disposers.push(mount(form, { ...configuration, fields, ...overrides }));
   };
 
@@ -57,8 +57,8 @@ describe('Draft binding on the real native Article form', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     cy.get('#item-form').should('be.visible');
     cy.window().should((win) => {
-      expect(win.Joomla.getOptions('com_autosave.forms')).to.have.property('item-form');
-      expect(win.Joomla.getOptions('com_autosave.forms')['item-form'].available).to.equal(true);
+      expect(win.Joomla.getOptions('plg_system_autosave.forms')).to.have.property('item-form');
+      expect(win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].available).to.equal(true);
       expect(win.Joomla.editors.instances).to.have.property('jform_articletext');
     });
     cy.wait('@detect').its('response.body.success').should('equal', true);
@@ -251,8 +251,8 @@ describe('Draft binding on the real native Article form', () => {
         // Late availability starts a fresh native provider around the same textarea.
         wrapper = win.document.createElement('joomla-editor-none');
 
-        const { default: mount } = await win.Function('url', 'return import(url)')(new URL('media/com_autosave/js/draft-form.js', win.Joomla.getOptions('system.paths').rootFull).href);
-        const configuration = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+        const { default: mount } = await win.Function('url', 'return import(url)')(new URL('media/plg_system_autosave/js/draft-form.js', win.Joomla.getOptions('system.paths').rootFull).href);
+        const configuration = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
         disposers.push(mount(win.document.getElementById('item-form'), {
           ...configuration, fields: { articletext: configuration.fields.articletext },
         }));
@@ -309,7 +309,7 @@ describe('Draft binding on the real native Article form', () => {
     cy.wait('@preserve').its('response.body.success').should('equal', true);
     // Dirty is already visible; the creation reference changes only after the held write is accepted.
     cy.window().should((win) => {
-      const configuration = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+      const configuration = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
       expect(win.history.state.joomlaAutosaveCreation.acknowledgedId).to.equal(configuration.draftId);
     });
     cy.tick(650);
@@ -330,7 +330,7 @@ describe('Draft binding on the real native Article form', () => {
     cy.then(async () => {
       api = (await application.Function('return import("editor-api")')()).JoomlaEditor;
       reported = cy.stub(application, 'reportError');
-      const configuration = application.Joomla.getOptions('com_autosave.forms')['item-form'];
+      const configuration = application.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
       await remount({ articletext: configuration.fields.articletext }, () => {
         previous = api.get('jform_articletext');
         const subscribe = previous.subscribeChange;
@@ -447,7 +447,7 @@ describe('Draft binding on the real native Article form', () => {
   ['multiple', 'checkboxes', 'textarea'].forEach((control) => {
     it(`binds a real ${control} control and skips unchanged native values`, () => {
       cy.then(() => {
-        const descriptor = application.Joomla.getOptions('com_autosave.forms')['item-form'].fields.title;
+        const descriptor = application.Joomla.getOptions('plg_system_autosave.forms')['item-form'].fields.title;
         return remount({ title: { ...descriptor, control } }, (form) => {
           const original = form.querySelector('#jform_title');
           let element;
@@ -481,7 +481,7 @@ describe('Draft binding on the real native Article form', () => {
 
   it('rejects an input already mismatched when the binder first mounts', () => {
     cy.then(() => {
-      const descriptor = application.Joomla.getOptions('com_autosave.forms')['item-form'].fields.title;
+      const descriptor = application.Joomla.getOptions('plg_system_autosave.forms')['item-form'].fields.title;
       return remount({ title: descriptor }, (form) => {
         form.querySelector('#jform_title').name = 'jform[other]';
       });
@@ -611,7 +611,7 @@ describe('Draft binding on the real native Article form', () => {
     const failure = new Error('Editor disposer failed');
     cy.then(async () => {
       const { JoomlaEditor: api } = await application.Function('return import("editor-api")')();
-      const configuration = application.Joomla.getOptions('com_autosave.forms')['item-form'];
+      const configuration = application.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
       reported = cy.stub(application, 'reportError');
       await remount({
         articletext: configuration.fields.articletext, title: { ...configuration.fields.title, control: 'editor' },

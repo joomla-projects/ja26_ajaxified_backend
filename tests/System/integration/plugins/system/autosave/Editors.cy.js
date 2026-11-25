@@ -16,8 +16,8 @@
     const editorReady = () => {
       cy.get('#item-form').should('be.visible');
       cy.window().should((win) => {
-        expect(win.Joomla.getOptions('com_autosave.forms')).to.have.property('item-form');
-        expect(win.Joomla.getOptions('com_autosave.forms')['item-form'].available).to.equal(true);
+        expect(win.Joomla.getOptions('plg_system_autosave.forms')).to.have.property('item-form');
+        expect(win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].available).to.equal(true);
       }).then(async (win) => {
         application = win;
         // Resolve the installed provider through Joomla's actual browser import map.
@@ -198,7 +198,7 @@
         });
         cy.get('[data-draft-state="preserved"]').should('be.visible');
         cy.window().then((win) => {
-          const id = win.Joomla.getOptions('com_autosave.forms')['item-form'].draftId;
+          const id = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].draftId;
           cy.wrap(id).as('submittedDraft');
         });
         cy.clickToolbarButton('Save');

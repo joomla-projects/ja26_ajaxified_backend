@@ -36,8 +36,8 @@ describe('Native Menu Item draft acceptance', () => {
     cy.then(() => cy.visit(`/administrator/index.php?option=com_menus&task=item.edit&id=${itemId}`));
     cy.get('#item-form').should('be.visible');
     cy.window().should((win) => {
-      expect(win.Joomla.getOptions('com_autosave.forms')).to.have.property('item-form');
-      const config = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+      expect(win.Joomla.getOptions('plg_system_autosave.forms')).to.have.property('item-form');
+      const config = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
       expect(config.available).to.equal(true);
       expect(config.fields).to.have.property('title');
       expect(config.fields).to.not.have.property('access');

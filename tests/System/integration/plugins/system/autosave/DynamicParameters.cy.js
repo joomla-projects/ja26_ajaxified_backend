@@ -43,8 +43,8 @@ describe('Installed dynamic draft parameters', () => {
   };
 
   const binding = (formId, included, excluded) => cy.window().should((win) => {
-    expect(win.Joomla.getOptions('com_autosave.forms')).to.have.property(formId);
-    const config = win.Joomla.getOptions('com_autosave.forms')[formId];
+    expect(win.Joomla.getOptions('plg_system_autosave.forms')).to.have.property(formId);
+    const config = win.Joomla.getOptions('plg_system_autosave.forms')[formId];
     expect(config.available).to.equal(true);
     expect(Object.keys(config.fields)).to.include.members(included);
     expect(Object.keys(config.fields)).to.not.include.members(excluded);

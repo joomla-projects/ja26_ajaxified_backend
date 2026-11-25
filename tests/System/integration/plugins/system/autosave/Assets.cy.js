@@ -5,8 +5,8 @@
 
 describe('Published autosave asset registration', () => {
   it('matches the source autosave registration', () => {
-    cy.readFile('media_source/com_autosave/joomla.asset.json').then((source) => {
-      cy.readFile('media/com_autosave/joomla.asset.json').should('deep.equal', source);
+    cy.readFile('media_source/plg_system_autosave/joomla.asset.json').then((source) => {
+      cy.readFile('media/plg_system_autosave/joomla.asset.json').should('deep.equal', source);
     });
   });
 });

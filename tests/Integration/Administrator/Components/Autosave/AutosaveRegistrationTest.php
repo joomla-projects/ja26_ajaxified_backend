@@ -43,7 +43,7 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
 
     private function migration(): string
     {
-        return file_get_contents(JPATH_ADMINISTRATOR . '/components/com_admin/sql/updates/' . $this->family() . '/6.2.0-2026-10-11.sql');
+        return file_get_contents(JPATH_ADMINISTRATOR . '/components/com_admin/sql/updates/' . $this->family() . '/6.3.0-2026-11-25.sql');
     }
 
     protected function setUp(): void

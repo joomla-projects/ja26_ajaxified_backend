@@ -38,7 +38,7 @@ describe('Native Category draft protection', () => {
   let ids;
   let title;
   const remember = () => cy.window().then((win) => {
-    const binding = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+    const binding = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
     expect(binding.available).to.equal(true);
     ids.push(binding.draftId);
   });

@@ -17,7 +17,7 @@ beforeEach(() => {
     application = win;
     // Native import uses the application URL; no test import map or source loader is needed.
 
-    const module = await win.Function('url', 'return import(url)')(new URL('media/com_autosave/js/drafts.js', win.Joomla.getOptions('system.paths').rootFull).href);
+    const module = await win.Function('url', 'return import(url)')(new URL('media/plg_system_autosave/js/drafts.js', win.Joomla.getOptions('system.paths').rootFull).href);
     DraftRuntime = module.default;
     creationRecovery = module.creationRecovery;
   });

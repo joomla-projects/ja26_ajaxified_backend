@@ -38,11 +38,11 @@ describe('Shared draft startup in a browser document', () => {
 
   const start = (configurations, suffix = '') => {
     // A scalar reset avoids loadOptions merging the next object into a null destination.
-    application.Joomla.loadOptions({ 'com_autosave.forms': false });
-    application.Joomla.loadOptions({ 'com_autosave.forms': configurations });
-    expect(application.Joomla.getOptions('com_autosave.forms')).to.equal(configurations);
+    application.Joomla.loadOptions({ 'plg_system_autosave.forms': false });
+    application.Joomla.loadOptions({ 'plg_system_autosave.forms': configurations });
+    expect(application.Joomla.getOptions('plg_system_autosave.forms')).to.equal(configurations);
     sequence += 1;
-    const url = new URL(`media/com_autosave/js/draft-form-startup${suffix}.js?test=${sequence}`, application.Joomla.getOptions('system.paths').rootFull).href;
+    const url = new URL(`media/plg_system_autosave/js/draft-form-startup${suffix}.js?test=${sequence}`, application.Joomla.getOptions('system.paths').rootFull).href;
     // Native module evaluation uses the real document and Joomla import map.
 
     return application.Function('url', 'return import(url)')(url);
@@ -68,14 +68,14 @@ describe('Shared draft startup in a browser document', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     cy.get('#item-form').should('be.visible');
     cy.window().should((win) => {
-      expect(win.Joomla.getOptions('com_autosave.forms')).to.have.property('item-form');
-      expect(win.Joomla.getOptions('com_autosave.forms')['item-form'].available).to.equal(true);
+      expect(win.Joomla.getOptions('plg_system_autosave.forms')).to.have.property('item-form');
+      expect(win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].available).to.equal(true);
     });
     cy.wait('@detect').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="clean"]').should('be.visible');
     cy.window().then((win) => {
       application = win;
-      binding = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+      binding = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
       requests.length = 0;
     });
   });

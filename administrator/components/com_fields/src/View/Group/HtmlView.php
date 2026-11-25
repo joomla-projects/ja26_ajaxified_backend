@@ -36,7 +36,7 @@ class HtmlView extends BaseHtmlView
     use DraftViewTrait;
 
     /**
-     * @var \Joomla\CMS\Form\Form
+     * @var    \Joomla\CMS\Form\Form
      *
      * @since  3.7.0
      */
@@ -102,6 +102,7 @@ class HtmlView extends BaseHtmlView
         // Add form control fields
         $this->form
             ->addControlField('task');
+
         if (\in_array($this->getLayout(), ['edit', 'modal'], true)) {
             $item                  = clone $this->item;
             $item->draftContext    = (string) $this->state->get('filter.context');
@@ -121,6 +122,7 @@ class HtmlView extends BaseHtmlView
             );
             $this->addAutosaveStatus();
         }
+
         parent::display($tpl);
     }
 

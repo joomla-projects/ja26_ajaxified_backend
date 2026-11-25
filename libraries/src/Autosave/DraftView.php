@@ -73,7 +73,7 @@ final class DraftView
             if (!$application->isClient('administrator') || !PluginHelper::isEnabled('system', 'autosave')) {
                 return false;
             }
-            $forms = $document->getScriptOptions('com_autosave.forms');
+            $forms = $document->getScriptOptions('plg_system_autosave.forms');
             if (isset($forms[$integration['formId']])) {
                 return false;
             }
@@ -81,11 +81,11 @@ final class DraftView
             $application->getLanguage()->load('plg_system_autosave', JPATH_ADMINISTRATOR)
                 || $application->getLanguage()->load('plg_system_autosave', JPATH_PLUGINS . '/system/autosave');
             $assets = $document->getWebAssetManager();
-            $assets->getRegistry()->addRegistryFile('media/com_autosave/joomla.asset.json');
+            $assets->getRegistry()->addExtensionRegistryFile('plg_system_autosave');
             // Resolve only the optional asset graph before activating it on the native document.
             $validation = new WebAssetManager($assets->getRegistry());
-            $validation->useScript('com_autosave.draft-form')->getAssets('script', true);
-            $assets->useScript('com_autosave.draft-form');
+            $validation->useScript('plg_system_autosave.draft-form')->getAssets('script', true);
+            $assets->useScript('plg_system_autosave.draft-form');
             Text::script('JYES');
             Text::script('JNO');
         } catch (UnknownAssetException | UnsatisfiedDependencyException) {
@@ -148,7 +148,7 @@ final class DraftView
         }
 
         $forms[$integration['formId']] = $configuration;
-        $document->addScriptOptions('com_autosave.forms', $forms, false);
+        $document->addScriptOptions('plg_system_autosave.forms', $forms, false);
 
         return true;
     }

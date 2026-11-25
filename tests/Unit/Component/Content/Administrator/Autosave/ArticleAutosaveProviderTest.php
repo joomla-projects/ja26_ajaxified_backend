@@ -17,6 +17,7 @@ use Joomla\CMS\User\User;
 use Joomla\Component\Content\Administrator\Autosave\ArticleAutosaveProvider;
 use Joomla\Component\Content\Administrator\Model\ArticleModel;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Prepared Article fields and permissions without item writes during draft operations.
@@ -77,7 +78,7 @@ class ArticleAutosaveProviderTest extends UnitTestCase
         $model = $this->createMock(ArticleModel::class);
         $model->expects($this->never())->method('save');
         $model->expects($this->once())->method('getItem')->with(42)->willReturn($this->item());
-        $model->expects($this->once())->method('getForm')->with($this->isType('array'), false)->willReturn($this->form());
+        $model->expects($this->once())->method('getForm')->with($this->isArray(), false)->willReturn($this->form());
         $factory = $this->createMock(MVCFactoryInterface::class);
         $factory->method('createModel')->with('Article', 'Administrator', ['ignore_request' => true])->willReturn($model);
         $descriptor = (new ArticleAutosaveProvider($factory))->read(
@@ -111,7 +112,7 @@ class ArticleAutosaveProviderTest extends UnitTestCase
         $this->assertSame(['alias', 'articletext'], $descriptor['excluded']);
     }
 
-    /** @dataProvider deniedCases */
+    #[DataProvider('deniedCases')]
     public function testNativeAccessAndCheckoutAreRechecked(array $denied, int $owner, int $checkout, string $code): void
     {
         $item              = $this->item();
@@ -158,7 +159,7 @@ class ArticleAutosaveProviderTest extends UnitTestCase
             $model = $this->createMock(ArticleModel::class);
             $model->expects($this->never())->method('save');
             $model->expects($this->once())->method('getItem')->with(42)->willReturn($this->item());
-            $model->expects($this->once())->method('getForm')->with($this->isType('array'), false)
+            $model->expects($this->once())->method('getForm')->with($this->isArray(), false)
                 ->willReturnCallback(static function () use ($user): Form {
                     $form = new Form('com_content.article', ['control' => 'jform']);
                     $form->setCurrentUser($user);

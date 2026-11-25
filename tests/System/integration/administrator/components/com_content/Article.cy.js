@@ -37,7 +37,7 @@ describe('Test in backend that the article form', () => {
 describe('Native Article draft protection', () => {
   let draftIds;
   const rememberInstance = () => cy.window().then((win) => {
-    const binding = win.Joomla.getOptions('com_autosave.forms')['item-form'];
+    const binding = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'];
     expect(binding.available).to.equal(true);
     expect(binding.draftId).to.match(/^[a-f0-9]{32}$/);
     draftIds.push(binding.draftId);
@@ -136,7 +136,7 @@ describe('Native Article draft protection', () => {
     cy.get('[data-draft-action="show-recovery"]').should('not.exist');
     cy.window().then((win) => {
       expect(win.history.state?.joomlaAutosaveCreation).to.equal(undefined);
-      const id = win.Joomla.getOptions('com_autosave.forms')['item-form'].draftId;
+      const id = win.Joomla.getOptions('plg_system_autosave.forms')['item-form'].draftId;
       cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${id}'`)
         .then((rows) => expect(rows[0].payload).to.equal(null));
     });

@@ -16,6 +16,7 @@ use Joomla\CMS\WebAsset\WebAssetRegistry;
 use Joomla\Component\Content\Administrator\View\Article\HtmlView;
 use Joomla\Input\Input;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LoggerInterface;
 
 class DraftLayoutTest extends UnitTestCase
@@ -48,7 +49,7 @@ class DraftLayoutTest extends UnitTestCase
         $document = $this->document();
         $registry = $document->getWebAssetManager()->getRegistry();
         self::primeAutosaveAssetRegistry($registry);
-        $registry->remove('script', 'com_autosave.draft-form');
+        $registry->remove('script', 'plg_system_autosave.draft-form');
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects($this->never())->method('warning');
         $application->method('getLogger')->willReturn($logger);
@@ -68,7 +69,7 @@ class DraftLayoutTest extends UnitTestCase
                 ]
             )
         );
-        $this->assertSame([], $document->getScriptOptions('com_autosave.forms'));
+        $this->assertSame([], $document->getScriptOptions('plg_system_autosave.forms'));
     }
 
     public function testBrokenOptionalDependencyDoesNotActivateAnInvalidDocumentAsset(): void
@@ -77,7 +78,7 @@ class DraftLayoutTest extends UnitTestCase
         $assets   = $document->getWebAssetManager();
         $assets->registerScript('native.available', 'native.js')->useScript('native.available');
         self::primeAutosaveAssetRegistry($assets->getRegistry());
-        $assets->registerScript('com_autosave.draft-form', 'draft.js', [], [], ['draft.missing-dependency']);
+        $assets->registerScript('plg_system_autosave.draft-form', 'draft.js', [], [], ['draft.missing-dependency']);
         $this->assertFalse(
             $this->draftView()->configure(
                 Factory::$application,
@@ -93,9 +94,7 @@ class DraftLayoutTest extends UnitTestCase
         $this->assertSame(['native.available'], array_keys($assets->getAssets('script', true)));
     }
 
-    /**
-     * @dataProvider diagnosticLoggerFailures
-     */
+    #[DataProvider('diagnosticLoggerFailures')]
     public function testUnexpectedAssetFailureKeepsNativeValuesEvenIfLoggingFails(bool $loggerFails): void
     {
         $application = Factory::getApplication();
@@ -127,7 +126,7 @@ class DraftLayoutTest extends UnitTestCase
             )
         );
         $this->assertSame('Private local form value', $form->getValue('title'));
-        $this->assertSame([], $document->getScriptOptions('com_autosave.forms'));
+        $this->assertSame([], $document->getScriptOptions('plg_system_autosave.forms'));
     }
 
     public static function diagnosticLoggerFailures(): array
@@ -137,7 +136,7 @@ class DraftLayoutTest extends UnitTestCase
 
     public function testUninitializedStatusCannotClaimReady(): void
     {
-        $output = $this->output('status');
+        $output = $this->renderLayoutPart('status');
         $this->assertFalse($output->query('//*[@data-draft-state="unavailable"]')->item(0)->hasAttribute('hidden'));
         $this->assertTrue($output->query('//*[@data-draft-state="clean"]')->item(0)->hasAttribute('hidden'));
         $this->assertSame(0, $output->query('//*[@data-draft-recovery]')->length);
@@ -146,7 +145,7 @@ class DraftLayoutTest extends UnitTestCase
 
     public function testStatusKeepsOriginalLabelsWithoutOptionalToolbarControls(): void
     {
-        $output = $this->output('status');
+        $output = $this->renderLayoutPart('status');
         $this->assertSame(0, $output->query('//time | //*[@data-draft-error]')->length);
         $saved = $output->query('//*[@data-draft-state="preserved"]')->item(0);
         $this->assertSame('Saved', trim($saved->textContent));
@@ -164,7 +163,7 @@ class DraftLayoutTest extends UnitTestCase
 
     public function testRecoveryHasItsOwnNativeMount(): void
     {
-        $output = $this->output('recovery');
+        $output = $this->renderLayoutPart('recovery');
         $this->assertSame(0, $output->query('//*[@data-draft-ui]')->length);
         $this->assertTrue($output->query('//*[@data-draft-recovery]')->item(0)->hasAttribute('hidden'));
         $this->assertTrue($output->query('//*[@data-draft-action="restore"]')->item(0)->hasAttribute('disabled'));
@@ -173,40 +172,38 @@ class DraftLayoutTest extends UnitTestCase
     public function testRecoveryHasNoSeparateEntryButtonInToolbarOrForm(): void
     {
         foreach (['status', 'recovery'] as $part) {
-            $output = $this->output($part);
+            $output = $this->renderLayoutPart($part);
             $this->assertSame(0, $output->query('//*[@data-draft-action="show-recovery"]')->length);
         }
-        $this->assertSame(1, $this->output('recovery')->query('//*[@data-draft-action="restore"]')->length);
+        $this->assertSame(1, $this->renderLayoutPart('recovery')->query('//*[@data-draft-action="restore"]')->length);
     }
 
     public function testSharedAssetUsesCoreEditorAndDialogDependenciesWithoutAnAutosaveImportMap(): void
     {
         $registry = new WebAssetRegistry();
-        self::registerSourceAssetManifests($registry, ['system', 'com_autosave']);
+        self::registerSourceAssetManifests($registry, ['system', 'plg_system_autosave']);
         $manager = new WebAssetManager($registry);
-        $manager->useScript('com_autosave.draft-form');
+        $manager->useScript('plg_system_autosave.draft-form');
         $names = array_keys($manager->getAssets('script', true));
-        $this->assertContains('com_autosave.draft-form', $names);
+        $this->assertContains('plg_system_autosave.draft-form', $names);
         $this->assertContains('editor-api', $names);
         $this->assertContains('joomla.dialog', $names);
-        $this->assertFalse((bool) $registry->get('script', 'com_autosave.draft-form')->getOption('importmap'));
+        $this->assertFalse((bool) $registry->get('script', 'plg_system_autosave.draft-form')->getOption('importmap'));
     }
 
     public function testQuotaControlsAreOptionalAndCannotSubmitTheNativeForm(): void
     {
-        $output = $this->output('feedback');
+        $output = $this->renderLayoutPart('feedback');
         $this->assertSame(1, $output->query('//*[@data-draft-quota]')->length);
         $this->assertTrue($output->query('//*[@data-draft-quota]')->item(0)->hasAttribute('hidden'));
         $button = $output->query('//*[@data-draft-quota-discard]')->item(0);
         $this->assertSame('button', $button->getAttribute('type'));
         $this->assertTrue($button->hasAttribute('disabled'));
         $this->assertStringContainsString('since this list was shown', $button->getAttribute('data-confirm-message'));
-        $this->assertSame(0, $this->output('status')->query('//*[@data-draft-quota]')->length);
+        $this->assertSame(0, $this->renderLayoutPart('status')->query('//*[@data-draft-quota]')->length);
     }
 
-    /**
-     * @dataProvider exceptionTemplates
-     */
+    #[DataProvider('exceptionTemplates')]
     public function testNativeExceptionTemplateSuppliesCompleteDraftMounts(string $component, string $template, string $formId): void
     {
         $assets = new WebAssetManager(new WebAssetRegistry());
@@ -218,15 +215,14 @@ class DraftLayoutTest extends UnitTestCase
         Factory::$document = $document;
         self::registerSourceAssetManifests(
             $document->getWebAssetManager()->getRegistry(),
-            ['system', 'com_autosave', $component]
+            ['system', 'plg_system_autosave', $component]
         );
         $application = $this->getMockBuilder(CMSApplication::class)->disableOriginalConstructor()
-            ->onlyMethods(['getName', 'getClientId', 'isClient', 'getLanguage', 'getDocument', 'getInput', 'bootComponent', 'get', 'getTemplate'])
-            ->addMethods(['getLanguageFilter'])->getMockForAbstractClass();
+            ->onlyMethods(['getName', 'getClientId', 'isClient', 'getLanguage', 'getDocument', 'getInput', 'bootComponent', 'get', 'getTemplate', 'doExecute'])
+            ->getMock();
         $application->method('getName')->willReturn('drafttemplatetest');
         $application->method('getClientId')->willReturn(1);
-        $application->method('isClient')->willReturn(true);
-        $application->method('getLanguageFilter')->willReturn(false);
+        $application->method('isClient')->willReturnCallback(static fn (string $identifier): bool => $identifier === 'administrator');
         $application->method('getLanguage')->willReturn(Factory::getLanguage());
         $application->method('getDocument')->willReturn($document);
         $application->method('getInput')->willReturn(new Input());
@@ -356,14 +352,14 @@ class DraftLayoutTest extends UnitTestCase
 
     public function testSpecificConflictMessagesExplainLocalRetentionAndExplicitRecovery(): void
     {
-        $feedback = $this->output('feedback');
+        $feedback = $this->renderLayoutPart('feedback');
         $this->assertSame(0, $feedback->query('//*[@data-draft-conflict-status]')->length);
         $this->assertSame(1, $feedback->query('//*[@data-draft-error and contains(@data-draft-error, "scope_conflict")]')->length);
         $this->assertSame(1, $feedback->query('//*[@data-draft-error and contains(@data-draft-error, "base_revision_conflict")]')->length);
-        $paused = $this->output('status')->query('//*[@data-draft-state="conflict"]')->item(0);
+        $paused = $this->renderLayoutPart('status')->query('//*[@data-draft-state="conflict"]')->item(0);
         $this->assertSame('Autosave paused', trim($paused->textContent));
         $this->assertTrue($paused->hasAttribute('hidden'));
-        $this->assertSame(1, $this->output('recovery')->query('//*[@data-draft-action="review"]')->length);
+        $this->assertSame(1, $this->renderLayoutPart('recovery')->query('//*[@data-draft-action="review"]')->length);
     }
 
     public function testStatusFollowsNativeActionsBeforeUtilityDivider(): void
@@ -407,7 +403,7 @@ class DraftLayoutTest extends UnitTestCase
 
     public function testRecoveryUsesNativeAlertButtonsAndReadOnlyComparisonTable(): void
     {
-        $output = $this->output('recovery');
+        $output = $this->renderLayoutPart('recovery');
         $this->assertStringContainsString('alert-info', $output->query('//*[@data-draft-recovery]')->item(0)->getAttribute('class'));
         $this->assertSame(3, $output->query('//table/thead/tr/th[@scope="col"]')->length);
         $this->assertSame(0, $output->query('//textarea')->length);

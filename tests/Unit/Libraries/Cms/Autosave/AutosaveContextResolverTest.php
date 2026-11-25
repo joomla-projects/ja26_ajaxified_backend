@@ -18,6 +18,7 @@ use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestCapableComponent;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestProvider;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestTraitOnlyComponent;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Tests exact-context component capability discovery.
@@ -28,9 +29,7 @@ class AutosaveContextResolverTest extends UnitTestCase
 {
     use ContextTestCases;
 
-    /**
-     * @dataProvider malformedContextProvider
-     */
+    #[DataProvider('malformedContextProvider')]
     public function testMalformedContextsFailBeforeBoot(string $context): void
     {
         $application = $this->createMock(CMSApplicationInterface::class);

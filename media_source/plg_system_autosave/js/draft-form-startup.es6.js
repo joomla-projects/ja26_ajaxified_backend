@@ -7,7 +7,7 @@ import mountDraftForm from './draft-form.es6.js';
 
 const mounted = new WeakSet();
 const start = () => {
-  const configurations = Joomla.getOptions('com_autosave.forms', {});
+  const configurations = Joomla.getOptions('plg_system_autosave.forms', {});
   if (!configurations || typeof configurations !== 'object' || Array.isArray(configurations)) return;
   const elements = Array.from(document.querySelectorAll('[id]'));
   Object.entries(configurations).forEach(([id, configuration]) => {

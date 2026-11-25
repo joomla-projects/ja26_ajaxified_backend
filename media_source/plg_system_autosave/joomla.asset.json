@@ -1,14 +1,14 @@
 {
   "$schema": "https://developer.joomla.org/schemas/json-schema/web_assets.json",
-  "name": "com_autosave",
-  "version": "6.2.0",
+  "name": "plg_system_autosave",
+  "version": "6.3.0",
   "description": "Joomla CMS",
-  "license": "GNU General Public License version 2 or later; see LICENSE.txt",
+  "license": "GPL-2.0-or-later",
   "assets": [
     {
-      "name": "com_autosave.draft-form",
+      "name": "plg_system_autosave.draft-form",
       "type": "script",
-      "uri": "com_autosave/draft-form-startup.min.js",
+      "uri": "plg_system_autosave/draft-form-startup.min.js",
       "dependencies": [
         "core",
         "editors",

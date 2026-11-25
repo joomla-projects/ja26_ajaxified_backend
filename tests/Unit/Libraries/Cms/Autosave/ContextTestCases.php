@@ -10,7 +10,7 @@ namespace Joomla\Tests\Unit\Libraries\Cms\Autosave;
 
 trait ContextTestCases
 {
-    public function malformedContextProvider(): array
+    public static function malformedContextProvider(): array
     {
         return [
             'empty'                => [''],

@@ -12,6 +12,7 @@ use Joomla\CMS\Autosave\DraftProjection;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\User\User;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class DraftProjectionTest extends UnitTestCase
 {
@@ -46,9 +47,7 @@ class DraftProjectionTest extends UnitTestCase
         $this->assertStringNotContainsString('Sensitive', json_encode($descriptor));
     }
 
-    /**
-     * @dataProvider siteTemplateStyleForms
-     */
+    #[DataProvider('siteTemplateStyleForms')]
     public function testSiteTemplateStyleFormsRespectExplicitParameterCoverage(string $template, bool $brandProtected): void
     {
         $form = new Form('style', ['control' => 'jform']);
@@ -74,9 +73,7 @@ class DraftProjectionTest extends UnitTestCase
         ];
     }
 
-    /**
-     * @dataProvider nativeParameterForms
-     */
+    #[DataProvider('nativeParameterForms')]
     public function testRealNativeParameterDeclarationsProtectPublicPrimitiveSiblings(string $path, string $group, string $protected, ?string $excluded): void
     {
         $form = new Form('native.parameters', ['control' => 'jform']);

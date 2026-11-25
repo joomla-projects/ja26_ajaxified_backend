@@ -69,10 +69,14 @@ final class StepAutosaveProvider implements DraftProviderInterface
         }
         $model = $this->factory->createModel('Step', 'Administrator', ['ignore_request' => true]);
         $model->setState('step.id', $target === null ? 0 : (int) $target);
-        $model->setState('step.tour_id', (int) $binding['scope']['tour_id']);
         $item = $model->getItem($target === null ? 0 : (int) $target);
         if (!$item || ($target !== null && (string) $item->id !== $target)) {
             throw new AutosaveException('target_not_found', 'The native record was not found.');
+        }
+
+        // StepModel takes the tour of a new step from the session, which another tab may have changed.
+        if ($target === null) {
+            $item->tour_id = (int) $binding['scope']['tour_id'];
         }
 
         $this->authorize($user, $item);

@@ -13,6 +13,7 @@ namespace Joomla\Tests\Unit\Libraries\Cms\Autosave;
 use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestProvider;
 use Joomla\Tests\Unit\UnitTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Tests component-owned provider registration assistance.
@@ -59,9 +60,7 @@ class AutosaveServiceTraitTest extends UnitTestCase
         $service->setAutosaveProvider('com_example.record', $provider);
     }
 
-    /**
-     * @dataProvider malformedContextProvider
-     */
+    #[DataProvider('malformedContextProvider')]
     public function testMalformedProviderRegistrationIsRejected(string $context): void
     {
         $service = new class () {
