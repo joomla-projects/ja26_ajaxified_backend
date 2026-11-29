@@ -11,89 +11,58 @@ namespace Joomla\CMS\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Component\ComponentHelper;
+use Joomla\CMS\MVC\Factory\MVCFactoryServiceInterface;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Resolve a component-owned provider from a strictly validated exact context.
+ * Resolve the draft provider of a context that an enabled component declares.
  *
  * @since  __DEPLOY_VERSION__
  */
 final class AutosaveContextResolver
 {
     /**
-     * Component enabled-state resolver.
-     *
-     * @var    \Closure(string): boolean
-     * @since  __DEPLOY_VERSION__
-     */
-    private \Closure $isEnabled;
-
-    /**
      * Constructor.
      *
      * @param   CMSApplicationInterface  $application  The current application.
-     * @param   ?callable                $isEnabled    Optional enabled-state resolver for testing.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function __construct(
-        private readonly CMSApplicationInterface $application,
-        ?callable $isEnabled = null
-    ) {
-        $this->isEnabled = $isEnabled !== null
-            ? \Closure::fromCallable($isEnabled)
-            : static fn (string $component): bool => ComponentHelper::isEnabled($component);
+    public function __construct(private readonly CMSApplicationInterface $application)
+    {
     }
 
     /**
-     * Resolve an exact context to its component-owned provider.
+     * Resolve a context, e.g. com_content.article, to the provider of its drafts.
      *
-     * @param   string  $context  The requested exact context.
+     * @param   string  $context  The context.
      *
-     * @return  DraftProviderInterface
+     * @return  DraftProvider
      *
-     * @throws  AutosaveException
+     * @throws  AutosaveException  When no enabled component declares the context.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function resolve(string $context): DraftProviderInterface
+    public function resolve(string $context): DraftProvider
     {
-        $componentName = AutosaveContext::getComponentName($context);
-
-        if ($componentName === null) {
-            throw new AutosaveException('malformed_context', 'The Autosave context is malformed.');
-        }
+        $option = strstr($context, '.', true);
 
         try {
-            if (!($this->isEnabled)($componentName)) {
-                throw new \RuntimeException();
-            }
-
-            $component = $this->application->bootComponent($componentName);
-
-            if (!$component instanceof AutosaveServiceInterface) {
-                throw new \RuntimeException();
-            }
-
-            if (!\array_key_exists($context, $component->getAutosaveContexts())) {
-                throw new \RuntimeException();
-            }
-
-            $provider = $component->getAutosaveProvider($context);
-
-            if ($provider->getContext() !== $context) {
-                throw new \RuntimeException();
-            }
-
-            return $provider;
-        } catch (\Throwable $exception) {
-            throw new AutosaveException(
-                'unsupported_context',
-                'The Autosave context is not supported.'
-            );
+            $component = $option && ComponentHelper::isEnabled($option) ? $this->application->bootComponent($option) : null;
+            $contexts  = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
+        } catch (\Throwable) {
+            $component = null;
         }
+
+        if (!$component instanceof MVCFactoryServiceInterface || !\is_array($contexts[$context] ?? null)) {
+            throw new AutosaveException('unsupported_context', 'The Autosave context is not supported.');
+        }
+
+        $scope = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
+
+        return new DraftProvider($context, $scope, $component->getMVCFactory(), $this->application);
     }
 }

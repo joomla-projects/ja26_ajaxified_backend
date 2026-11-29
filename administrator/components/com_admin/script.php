@@ -16,7 +16,6 @@ use Joomla\CMS\Installer\Installer;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
 use Joomla\CMS\Table\Asset;
-use Joomla\Component\Scheduler\Administrator\Table\TaskTable;
 use Joomla\Database\DatabaseInterface;
 use Joomla\Database\ParameterType;
 use Joomla\Filesystem\File;
@@ -1432,7 +1431,7 @@ class JoomlaInstallerScript
     }
 
     /**
-     * Method to create assets for newly installed components and tasks
+     * Method to create assets for newly installed components
      *
      * @param   Installer  $installer  The class calling this method
      *
@@ -1465,27 +1464,6 @@ class JoomlaInstallerScript
 
                 // Install failed, roll back changes
                 $installer->abort(Text::sprintf('JLIB_INSTALLER_ABORT_COMP_INSTALL_ROLLBACK', $asset->getError(true)));
-
-                return false;
-            }
-        }
-
-        // TaskTable maintains the asset hierarchy and preserves existing task values and rules.
-        $db      = Factory::getContainer()->get(DatabaseInterface::class);
-        $taskIds = $db->setQuery(
-            $db->createQuery()
-                ->select($db->quoteName('id'))
-                ->from($db->quoteName('#__scheduler_tasks'))
-                ->where($db->quoteName('type') . ' = ' . $db->quote('autosave.cleanup'))
-        )->loadColumn();
-
-        foreach ($taskIds as $taskId) {
-            $task = new TaskTable($db);
-
-            if (!$task->load($taskId) || !$task->store()) {
-                $error = new \RuntimeException('Unable to update the autosave cleanup task asset.');
-                $this->collectError(__METHOD__, $error);
-                $installer->abort(Text::sprintf('JLIB_INSTALLER_ABORT_COMP_INSTALL_ROLLBACK', $error->getMessage()));
 
                 return false;
             }
@@ -1531,6 +1509,10 @@ class JoomlaInstallerScript
             return true;
         }
 
+        if (!empty($this->fromVersion) && version_compare($this->fromVersion, '6.3.0', 'lt')) {
+            $this->addAutosaveCleanupTask();
+        }
+
         if (empty($this->fromVersion) || version_compare($this->fromVersion, '6.0.0', 'ge')) {
             return true;
         }
@@ -1539,6 +1521,64 @@ class JoomlaInstallerScript
 
         // Refresh versionable assets cache.
         Factory::getApplication()->flushAssets();
+
+        return true;
+    }
+
+    /**
+     * Add the task that deletes expired autosave drafts, unless it exists already.
+     *
+     * @return  boolean  True on success
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function addAutosaveCleanupTask(): bool
+    {
+        $db = Factory::getContainer()->get(DatabaseInterface::class);
+
+        try {
+            $exists = (int) $db->setQuery(
+                $db->createQuery()
+                    ->select('COUNT(*)')
+                    ->from($db->quoteName('#__scheduler_tasks'))
+                    ->where($db->quoteName('type') . ' = ' . $db->quote('autosave.cleanup'))
+            )->loadResult();
+        } catch (Exception $e) {
+            $this->collectError(__METHOD__, $e);
+
+            return false;
+        }
+
+        // Keep an existing task with the administrator's choices
+        if ($exists) {
+            return true;
+        }
+
+        /** @var \Joomla\Component\Scheduler\Administrator\Extension\SchedulerComponent $component */
+        $component = Factory::getApplication()->bootComponent('com_scheduler');
+
+        /** @var \Joomla\Component\Scheduler\Administrator\Model\TaskModel $model */
+        $model = $component->getMVCFactory()->createModel('Task', 'Administrator', ['ignore_request' => true]);
+        $task  = [
+            'title'           => 'Autosave Retention Cleanup',
+            'type'            => 'autosave.cleanup',
+            'execution_rules' => [
+                'rule-type'      => 'interval-hours',
+                'interval-hours' => 1,
+                'exec-time'      => gmdate('H:i'),
+                'exec-day'       => gmdate('d'),
+            ],
+            'state'  => 1,
+            'params' => [],
+        ];
+
+        try {
+            $model->save($task);
+        } catch (Exception $e) {
+            $this->collectError(__METHOD__, $e);
+
+            return false;
+        }
 
         return true;
     }

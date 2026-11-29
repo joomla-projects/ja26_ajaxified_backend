@@ -35,10 +35,6 @@ final class AutosaveException extends \RuntimeException
         private readonly string $errorCode,
         string $message
     ) {
-        if (preg_match('/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/D', $errorCode) !== 1) {
-            throw new \InvalidArgumentException('The Autosave error identifier is invalid.');
-        }
-
         parent::__construct($message);
     }
 

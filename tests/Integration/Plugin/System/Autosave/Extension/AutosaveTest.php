@@ -9,23 +9,24 @@
 namespace Joomla\Tests\Integration\Plugin\System\Autosave\Extension;
 
 use Joomla\CMS\Application\CMSApplication;
-use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Autosave\AutosaveContextResolver;
-use Joomla\CMS\Autosave\AutosaveException;
-use Joomla\CMS\Autosave\DraftProviderInterface;
-use Joomla\CMS\Autosave\DraftService;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Factory;
+use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
+use Joomla\CMS\MVC\Model\AdminModel;
 use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\User\User;
 use Joomla\Database\DatabaseInterface;
 use Joomla\Event\Dispatcher;
 use Joomla\Plugin\System\Autosave\Extension\Autosave;
+use Joomla\Registry\Registry;
 use Joomla\Session\SessionInterface;
 use Joomla\Tests\Integration\IntegrationTestCase;
 use Joomla\Tests\Integration\Libraries\Cms\Autosave\DraftDatabaseFixture;
 use Joomla\Tests\Unit\Component\Autosave\Administrator\Stub\AutosaveTestInput;
+use Joomla\Tests\Unit\Libraries\Cms\Autosave\DraftRowFixture;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestCapableComponent;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\LoggerInterface;
 
 /** Actual administrator com_ajax dispatch, native response and real draft store. */
@@ -33,15 +34,19 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
 {
     use DraftDatabaseFixture;
 
+    use DraftRowFixture;
+
     private DatabaseInterface $db;
     private mixed $previousApplication;
     private mixed $previousPlugins;
-    private DraftProviderInterface $provider;
-    private DraftService $service;
+    private ResolverTestCapableComponent $component;
+    private int $loads      = 0;
+    private bool $held      = true;
+    private bool $failModel = false;
     private array $descriptor;
     private string $draftId;
-    private bool $closed;
-    private bool $resolved;
+    private bool $closed           = false;
+    private bool $closedBeforeLoad = false;
 
     // PluginHelper caches imports by dispatcher identity; keep identities unique for this process.
     private static array $dispatchers = [];
@@ -55,20 +60,54 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $plugins->setValue(null, [(object) ['type' => 'system', 'name' => 'autosave', 'params' => '{}', 'id' => 1]]);
         $this->db = $this->getDBDriver();
         $this->initializeStore();
-        $this->now        = new Date('now', 'UTC');
-        $this->descriptor = [
-            'context'  => 'com_example.record', 'target' => '42', 'scope' => [], 'version' => 1,
-            'revision' => 'canonical', 'fields' => ['title' => ['control' => 'text']],
-            'values'   => ['title' => 'Canonical'], 'excluded' => [],
-        ];
-        $this->draftId  = $this->store->open(7, $this->descriptor, $this->now)['draft_id'];
-        $this->provider = $this->createMock(DraftProviderInterface::class);
-        $this->provider->method('getContext')->willReturn('com_example.record');
-        $component = new ResolverTestCapableComponent(['com_example.record' => true]);
-        $component->setAutosaveProvider('com_example.record', $this->provider);
-        $application = $this->createMock(CMSApplicationInterface::class);
-        $application->method('bootComponent')->willReturn($component);
-        $this->service = new DraftService(new AutosaveContextResolver($application, static fn (string $name): bool => $name === 'com_example'), $this->store);
+        $this->now = new Date('now', 'UTC');
+        // The item is loaded through the component's own model and table, as FormController::getModel() creates it.
+        $model = $this->createStub(AdminModel::class);
+        $model->method('getTable')->willReturn($this->row((object) ['id' => 42, 'title' => 'Canonical', 'checked_out' => 0]));
+        $factory = $this->createStub(MVCFactoryInterface::class);
+        $factory->method('createModel')->willReturnCallback(function () use ($model) {
+            $this->loads++;
+            $this->closedBeforeLoad = $this->closed;
+
+            if ($this->failModel) {
+                throw new \RuntimeException('Private SQL and credentials');
+            }
+
+            return $model;
+        });
+        $this->component = new ResolverTestCapableComponent(['com_example.record' => []], $factory);
+        $application     = $this->createStub(CMSApplication::class);
+        $application->method('bootComponent')->willReturn($this->component);
+        (new \ReflectionProperty(\Joomla\CMS\Component\ComponentHelper::class, 'components'))->setValue(
+            null,
+            ['com_example' => new \Joomla\CMS\Component\ComponentRecord(['option' => 'com_example', 'enabled' => 1])]
+        );
+        $user             = new User();
+        $user->id         = 7;
+        $user->guest      = 0;
+        $revision         = (new AutosaveContextResolver($application))->resolve('com_example.record')
+            ->read(['context' => 'com_example.record', 'target_id' => '42', 'scope' => []], $user, $this->heldState())['revision'];
+        $this->descriptor = ['context' => 'com_example.record', 'target' => '42', 'scope' => [], 'revision' => $revision, 'excluded_fields' => []];
+        $this->draftId    = $this->stored(7, 'Own')['draft_id'];
+        $this->loads      = 0;
+    }
+
+    /**
+     * Store a draft of the owner, as its first autosave does.
+     */
+    private function stored(int $owner, string $title, ?Date $at = null): array
+    {
+        $at ??= $this->now;
+
+        return $this->store->preserve($this->store->prepare($owner, $this->descriptor, $at), 1, [['jform[title]', $title]], $at);
+    }
+
+    /**
+     * The user state of a session in which FormController holds record 42 for editing.
+     */
+    private function heldState(): Registry
+    {
+        return new Registry($this->held ? ['com_example' => ['edit' => ['record' => ['id' => [42]]]]] : []);
     }
 
     protected function tearDown(): void
@@ -78,80 +117,66 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         parent::tearDown();
     }
 
-    /** @dataProvider transportFailures */
-    public function testInvalidTransportCannotResolveService(array $options, string $code, int $status): void
+    #[DataProvider('transportFailures')]
+    public function testInvalidRequestsNeverLoadTheItem(array $options, string $code, int $status): void
     {
-        $this->provider->expects($this->never())->method('read');
         [$body, $headers] = $this->request('draft.detect', ['draft_id' => $this->draftId], $options);
+        $this->assertSame(0, $this->loads, 'The item is never loaded for an invalid request.');
         $this->assertFalse($body['success']);
         $this->assertSame($code, $body['data']['code']);
         $this->assertSame($status, $headers['status']);
-        $this->assertFalse($this->resolved);
-        $this->assertFalse($this->closed);
-        $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts WHERE payload IS NOT NULL')->loadResult());
     }
 
     public static function transportFailures(): array
     {
         return [
             'guest through native attribute' => [['guest' => true, 'owner' => 0], 'authentication_required', 401],
-            'new session'                    => [['newSession' => true], 'authentication_required', 401],
-            'backend denied'                 => [['backend' => false], 'backend_access_denied', 403],
-            'frontend'                       => [['client' => 0], 'backend_access_denied', 403],
-            'method'                         => [['method' => 'GET'], 'method_not_allowed', 405],
-            'csrf missing'                   => [['token' => ''], 'invalid_csrf_token', 403],
-            'csrf invalid'                   => [['validToken' => false], 'invalid_csrf_token', 403],
-            'task'                           => [['task' => 'display'], 'unsupported_operation', 400],
-            'removed resume'                 => [['task' => 'draft.resume'], 'unsupported_operation', 400],
-            'old initialize'                 => [['task' => 'autosave.initialize'], 'unsupported_operation', 400],
-            'native save'                    => [['task' => 'article.save'], 'unsupported_operation', 400],
-            'media type'                     => [['contentType' => 'text/plain'], 'unsupported_media_type', 415],
-            'invalid parameter'              => [['contentType' => 'application/json; invalid'], 'unsupported_media_type', 415],
-            'declared size'                  => [['length' => '5242881'], 'request_too_large', 413],
-            'actual size'                    => [['raw' => str_repeat(' ', 5242881), 'length' => '1'], 'request_too_large', 413],
-            'malformed'                      => [['raw' => '{"draft_id":'], 'malformed_json', 400],
-            'depth'                          => [['raw' => str_repeat('{"nested":', 33) . '0' . str_repeat('}', 33)], 'malformed_json', 400],
-            'list root'                      => [['raw' => '[]'], 'invalid_request', 400],
+            'frontend'                       => [['client' => 0], 'authentication_required', 401],
+            'backend denied'                 => [['backend' => false], 'forbidden', 403],
+            'method'                         => [['method' => 'GET'], 'invalid_token', 403],
+            'invalid token'                  => [['validToken' => false], 'invalid_token', 403],
+            'unknown task'                   => [['task' => 'draft.resume'], 'invalid_request', 400],
+            'native save'                    => [['task' => 'article.save'], 'invalid_request', 400],
+            'malformed'                      => [['raw' => '{"draft_id":'], 'invalid_request', 400],
+            'depth'                          => [['raw' => str_repeat('{"nested":', 33) . '0' . str_repeat('}', 33)], 'invalid_request', 400],
             'scalar root'                    => [['raw' => 'true'], 'invalid_request', 400],
         ];
     }
 
     public function testFourOperationsUseOneNativeEnvelopeAndReleaseSessionBeforeProviderWork(): void
     {
-        $this->provider->method('read')->willReturnCallback(function (): array {
-            $this->assertTrue($this->closed);
-            return $this->descriptor;
-        });
         [$detect] = $this->request('draft.detect', ['draft_id' => $this->draftId]);
+        $this->assertSame(1, $this->loads);
+        $this->assertTrue($this->closedBeforeLoad, 'The session is closed before the item is loaded.');
         $this->assertTrue($detect['success']);
         $this->assertSame(['candidates' => [], 'conflict' => false], $detect['data']);
         [$obsolete, $headers] = $this->request('draft.detect', ['draft_id' => $this->draftId, 'cursor' => str_repeat('a', 32)]);
         $this->assertFalse($obsolete['success']);
         $this->assertSame('invalid_request', $obsolete['data']['code']);
         $this->assertSame(400, $headers['status']);
-        $source  = $this->store->open(7, $this->descriptor, $this->now)['draft_id'];
-        [$saved] = $this->request('draft.preserve', ['draft_id' => $source, 'client_revision' => 1, 'schema_version' => 1, 'payload' => ['title' => 'Private selected value']]);
+        $source  = $this->stored(7, 'Earlier')['draft_id'];
+        [$saved] = $this->request('draft.preserve', ['draft_id' => $source, 'client_revision' => 2, 'payload' => [['jform[title]', 'Private selected value']]]);
         $this->assertTrue($saved['success']);
-        $this->assertSame(1, $saved['data']['client_revision']);
+        $this->assertSame(2, $saved['data']['client_revision']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $saved['data']['updated_at']);
         [$read] = $this->request('draft.read', ['draft_id' => $this->draftId, 'source_id' => $source]);
         $this->assertTrue($read['success']);
-        $this->assertSame(['title' => 'Private selected value'], $read['data']['payload']);
+        $this->assertSame([['jform[title]', 'Private selected value']], $read['data']['payload']);
         [$discard] = $this->request('draft.discard', ['draft_id' => $source]);
         $this->assertSame(['discarded' => true], $discard['data']);
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts WHERE draft_id = ' . $this->db->quote($source))->loadResult());
     }
 
-    /** @dataProvider missingBindings */
+    #[DataProvider('missingBindings')]
     public function testForeignMissingAndExpiredIdsCannotReachProvider(string $kind, string $code, int $status): void
     {
         $id = match ($kind) {
-            'foreign' => $this->store->open(8, $this->descriptor, $this->now)['draft_id'],
-            'expired' => $this->store->open(7, $this->descriptor, new Date('-2 days', 'UTC'))['draft_id'],
+            'foreign' => $this->stored(8, 'Foreign')['draft_id'],
+            'expired' => $this->stored(7, 'Expired', new Date('-8 days', 'UTC'))['draft_id'],
             default   => str_repeat('a', 32),
         };
-        $this->provider->expects($this->never())->method('read');
         [$body, $headers] = $this->request('draft.detect', ['draft_id' => $id]);
+        $this->assertSame(0, $this->loads, 'The item is never loaded for another owner\'s or a missing draft.');
         $this->assertFalse($body['success']);
         $this->assertSame($code, $body['data']['code']);
         $this->assertSame($status, $headers['status']);
@@ -164,36 +189,26 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
 
     public function testCurrentProviderAuthorizationIsNotBypassed(): void
     {
-        $this->provider->method('read')->willThrowException(new AutosaveException('forbidden', 'Draft access is denied.'));
-        [$body, $headers] = $this->request('draft.preserve', ['draft_id' => $this->draftId, 'client_revision' => 1, 'schema_version' => 1, 'payload' => ['title' => 'Denied']]);
+        // FormController no longer holds the record for editing, e.g. after Save & Close in another tab.
+        $this->held       = false;
+        [$body, $headers] = $this->request('draft.preserve', ['draft_id' => $this->draftId, 'client_revision' => 2, 'payload' => [['jform[title]', 'Denied']]]);
         $this->assertFalse($body['success']);
         $this->assertSame('forbidden', $body['data']['code']);
         $this->assertSame(403, $headers['status']);
-        $this->assertNull($this->store->read(7, $this->draftId, $this->now)['payload']);
+        $this->assertSame([['jform[title]', 'Own']], $this->store->read(7, $this->draftId, $this->now)['payload']);
     }
 
-    /** @dataProvider loggerFailures */
-    public function testUnexpectedFailuresExposeNeitherPayloadNorInternalMessages(bool $loggerFails): void
+    public function testUnexpectedFailuresExposeNeitherPayloadNorInternalMessages(): void
     {
-        $this->provider->method('read')->willThrowException(new \RuntimeException('Private SQL and credentials'));
-        $logger   = $this->createMock(LoggerInterface::class);
-        $expected = $logger->expects($this->once())->method('error')->with(
-            'An unexpected Autosave request failure occurred.',
-            ['exception_class' => \RuntimeException::class]
-        );
-        if ($loggerFails) {
-            $expected->willThrowException(new \RuntimeException('Private logger failure'));
-        }
+        $this->failModel = true;
+        $logger          = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())->method('error')
+            ->with('An unexpected Autosave request failure occurred.', ['exception_class' => \RuntimeException::class]);
         [$body, $headers] = $this->request('draft.detect', ['draft_id' => $this->draftId], ['logger' => $logger]);
         $this->assertSame(500, $headers['status']);
         $this->assertSame('internal_error', $body['data']['code']);
         $this->assertSame('The Autosave request could not be completed.', $body['message']);
         $this->assertStringNotContainsString('Private', json_encode($body));
-    }
-
-    public static function loggerFailures(): array
-    {
-        return [[false], [true]];
     }
 
     private function request(string $task, array $payload, array $options = []): array
@@ -203,10 +218,11 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $user->id    = $options['owner'] ?? 7;
         $user->guest = $options['guest'] ?? false;
         $user->method('authorise')->with('core.login.admin')->willReturn($options['backend'] ?? true);
-        $this->closed   = false;
-        $this->resolved = false;
-        $session        = $this->createMock(SessionInterface::class);
-        $session->method('isNew')->willReturn($options['newSession'] ?? false);
+        // As User::getTimezone() does, the user always has a time zone, in which the endpoint shows dates.
+        $user->method('getTimezone')->willReturn(new \DateTimeZone('UTC'));
+        $this->closed = false;
+        $session      = $this->createStub(SessionInterface::class);
+        $session->method('get')->willReturnCallback(fn (string $name) => $name === 'registry' ? $this->heldState() : null);
         $session->method('close')->willReturnCallback(function (): void {
             $this->closed = true;
         });
@@ -218,7 +234,8 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $app->method('getInput')->willReturn($input);
         $app->method('getIdentity')->willReturn($user);
         $app->method('getSession')->willReturn($session);
-        $app->method('checkToken')->with('post')->willReturn($options['validToken'] ?? true);
+        $app->method('checkToken')->willReturn($options['validToken'] ?? true);
+        $app->method('bootComponent')->willReturn($this->component);
         $app->method('setHeader')->willReturnCallback(static function (string $name, mixed $value) use (&$headers): void {
             $headers[$name] = $value;
         });
@@ -231,12 +248,9 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $dispatcher          = new Dispatcher();
         self::$dispatchers[] = $dispatcher;
         $app->method('getDispatcher')->willReturn($dispatcher);
-        $plugin = new Autosave([], function (): DraftService {
-            $this->assertTrue($this->closed);
-            $this->resolved = true;
-            return $this->service;
-        });
+        $plugin = new Autosave(['params' => '{}']);
         $plugin->setApplication($app);
+        $plugin->setDatabase($this->db);
         $app->method('bootPlugin')->with('autosave', 'system')->willReturn($plugin);
         Factory::$application = $app;
         ob_start();
@@ -252,7 +266,6 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $this->assertSame(['success', 'message', 'messages', 'data'], array_keys($body));
         $this->assertNull($body['messages']);
         $this->assertSame('no-store', $headers['Cache-Control']);
-        $this->assertSame('nosniff', $headers['X-Content-Type-Options']);
         return [$body, $headers];
     }
 }

@@ -10,217 +10,409 @@
 
 namespace Joomla\Plugin\System\Autosave\Extension;
 
-use Joomla\CMS\Application\CMSApplication;
+use Joomla\CMS\Autosave\AutosaveContextResolver;
 use Joomla\CMS\Autosave\AutosaveException;
+use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Autosave\DraftService;
+use Joomla\CMS\Autosave\DraftStore;
+use Joomla\CMS\Autosave\DraftView;
 use Joomla\CMS\Date\Date;
+use Joomla\CMS\Document\HtmlDocument;
+use Joomla\CMS\Event\Application\AfterDispatchEvent;
+use Joomla\CMS\Event\Model;
 use Joomla\CMS\Event\Plugin\AjaxEvent;
+use Joomla\CMS\Event\User\AfterDeleteEvent;
+use Joomla\CMS\Form\Form;
 use Joomla\CMS\Plugin\Attribute\AllowUnauthorizedAdministratorAccess;
 use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\CMS\Plugin\PluginHelper;
+use Joomla\CMS\Table\Table;
+use Joomla\CMS\Toolbar\ToolbarButton;
+use Joomla\Database\DatabaseAwareTrait;
 use Joomla\Event\SubscriberInterface;
 use Joomla\Plugin\System\Autosave\Response\JsonResponse;
+use Joomla\Registry\Registry;
+use Joomla\Utilities\ArrayHelper;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Fixed JSON-only security boundary for administrator Autosave operations.
+ * Adds autosave to administrator edit forms, and answers the draft requests of their script.
  *
  * @since  __DEPLOY_VERSION__
  */
 final class Autosave extends CMSPlugin implements SubscriberInterface
 {
-    private const MAX_REQUEST_BYTES = 5242880;
-    private const TASKS             = [
+    use DatabaseAwareTrait;
+
+    /**
+     * The draft operations of the com_ajax endpoint, by task.
+     *
+     * @var    string[]
+     * @since  __DEPLOY_VERSION__
+     */
+    private const TASKS = [
         'draft.preserve' => 'preserve',
         'draft.detect'   => 'detect',
         'draft.read'     => 'read',
         'draft.discard'  => 'discard',
     ];
-    private const DOMAIN_STATUS = [
-        'malformed_context'          => 400,
-        'unsupported_context'        => 422,
-        'invalid_target'             => 422,
-        'invalid_payload'            => 422,
-        'unsupported_schema_version' => 422,
-        'scope_conflict'             => 409,
-        'target_not_found'           => 404,
-        'draft_not_found'            => 404,
-        'forbidden'                  => 403,
-        'checkout_conflict'          => 409,
-        'base_revision_conflict'     => 409,
-        'revision_conflict'          => 409,
-        'schema_version_conflict'    => 409,
-        'draft_expired'              => 410,
-        'payload_too_large'          => 413,
-        'draft_retired'              => 409,
-        'service_unavailable'        => 503,
-        'draft_limit_reached'        => 429,
+
+    /**
+     * The HTTP status of the draft errors that are not about invalid values.
+     *
+     * @var    integer[]
+     * @since  __DEPLOY_VERSION__
+     */
+    private const STATUS = [
+        'authentication_required' => 401,
+        'invalid_token'           => 403,
+        'forbidden'               => 403,
+        'draft_not_found'         => 404,
+        'target_not_found'        => 404,
+        'base_revision_conflict'  => 409,
+        'checkout_conflict'       => 409,
+        'draft_retired'           => 409,
+        'revision_conflict'       => 409,
+        'scope_conflict'          => 409,
+        'draft_expired'           => 410,
+        'payload_too_large'       => 413,
     ];
 
-    /** @var \Closure(): DraftService */
-    private readonly \Closure $getDrafts;
+    /**
+     * The draft service, created when a request needs it.
+     *
+     * @var    DraftService|null
+     * @since  __DEPLOY_VERSION__
+     */
+    private ?DraftService $drafts = null;
 
-    /** @since  __DEPLOY_VERSION__ */
-    public function __construct(array $config, callable $getDrafts)
-    {
-        parent::__construct($config);
-        $this->getDrafts = \Closure::fromCallable($getDrafts);
-    }
+    /**
+     * The edit form of this request, with its context and data.
+     *
+     * @var    array{0: string, 1: Form, 2: mixed}|null
+     * @since  __DEPLOY_VERSION__
+     */
+    private ?array $edit = null;
 
-    /** @since  __DEPLOY_VERSION__ */
+    /**
+     * Returns an array of events this subscriber will listen to.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public static function getSubscribedEvents(): array
     {
-        return ['onAjaxAutosave' => 'onAjaxAutosave'];
+        return [
+            'onAfterDispatch'      => 'onAfterDispatch',
+            'onAjaxAutosave'       => 'onAjaxAutosave',
+            'onContentAfterSave'   => 'onContentAfterSave',
+            'onContentPrepareForm' => 'onContentPrepareForm',
+            'onExtensionAfterSave' => 'onExtensionAfterSave',
+            'onUserAfterSaveGroup' => 'onUserAfterSaveGroup',
+            'onUserAfterDelete'    => 'onUserAfterDelete',
+        ];
     }
 
     /**
-     * Validate and execute one exact protected operation.
+     * Keep the edit form that the edit layout of this request displays.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   Model\PrepareFormEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onContentPrepareForm(Model\PrepareFormEvent $event): void
+    {
+        $app = $this->getApplication();
+
+        if ($this->edit !== null || !$app->isClient('administrator')) {
+            return;
+        }
+
+        // FormController redirects to the edit layout of its view, e.g. option=com_content&view=article&layout=edit.
+        $input  = $app->getInput();
+        $option = $input->getCmd('option', '');
+
+        if ($option === '' || $input->getCmd('task', '') !== '' || !\in_array($input->getCmd('layout', ''), ['edit', 'modal'], true)) {
+            return;
+        }
+
+        try {
+            $component = $app->bootComponent($option);
+        } catch (\Throwable) {
+            return;
+        }
+
+        $context  = $option . '.' . $input->getCmd('view', '');
+        $contexts = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
+        $form     = $event->getForm();
+
+        // The model names the form after its context, e.g. com_categories.categorycom_content.
+        if (!\is_array($contexts[$context] ?? null) || !str_starts_with($form->getName(), $contexts[$context]['form'] ?? $context)) {
+            return;
+        }
+
+        $this->edit = [$context, $form, $event->getData()];
+    }
+
+    /**
+     * Add the draft controls before the edit form that the component displayed.
+     *
+     * @param   AfterDispatchEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onAfterDispatch(AfterDispatchEvent $event): void
+    {
+        if ($this->edit === null) {
+            return;
+        }
+
+        [$context, $form, $data] = $this->edit;
+        $this->edit              = null;
+        $app                     = $this->getApplication();
+        $document                = $app->getDocument();
+
+        if (!$document instanceof HtmlDocument) {
+            return;
+        }
+
+        try {
+            $resolver = new AutosaveContextResolver($app);
+            $data     = \is_object($data) ? $data : (object) (array) $data;
+            (new DraftView($this->drafts(), $resolver))
+                ->configure($app, $document, $app->getIdentity(), $context, $form, $data, (int) $this->params->get('interval', 30));
+
+            // The status goes to the page toolbar, which stays in sight and is rendered after dispatch.
+            // A page without the toolbar module, e.g. a modal edit layout, shows the status with the controls.
+            $toolbar      = $app->getInput()->getCmd('tmpl') === 'component' ? null : $document->getToolbar('toolbar', false);
+            $statusInline = $toolbar === null;
+            $controls     = $this->render('default', ['statusInline' => $statusInline]);
+
+            if ($toolbar !== null) {
+                $status = $toolbar->customButton('autosave-status')->html($this->render('status'));
+                $items  = array_values(array_filter($toolbar->getItems(), static fn ($item): bool => $item !== $status));
+                $help   = null;
+
+                // The toolbar script aligns Inline Help, Help or Options to the right. The status ends the
+                // action buttons before them, next to the Save buttons it reports on.
+                foreach ($items as $index => $item) {
+                    if ($item instanceof ToolbarButton && \in_array($item->getName(), ['inlinehelp', 'help', 'options'], true)) {
+                        $help = $index;
+                        break;
+                    }
+                }
+
+                array_splice($items, $help ?? \count($items), 0, [$status]);
+                $toolbar->setItems($items);
+            }
+        } catch (\Throwable $exception) {
+            $app->getLogger()->warning('Optional draft controls could not be prepared.', ['exception_class' => $exception::class]);
+
+            return;
+        }
+
+        // Adjust the component buffer, as the highlight plugin does.
+        $document->setBuffer($controls . $document->getBuffer('component'), 'component');
+    }
+
+    /**
+     * Clear the drafts of a content item after it is saved.
+     *
+     * @param   Model\AfterSaveEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onContentAfterSave(Model\AfterSaveEvent $event): void
+    {
+        $this->reconcileSave($event);
+    }
+
+    /**
+     * Clear the drafts of an extension item, e.g. a module, after it is saved.
+     *
+     * @param   Model\AfterSaveEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onExtensionAfterSave(Model\AfterSaveEvent $event): void
+    {
+        $this->reconcileSave($event);
+    }
+
+    /**
+     * Clear the drafts of a user group after it is saved.
+     *
+     * @param   Model\AfterSaveEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onUserAfterSaveGroup(Model\AfterSaveEvent $event): void
+    {
+        $this->reconcileSave($event);
+    }
+
+    /**
+     * Delete the drafts of a deleted user.
+     *
+     * @param   AfterDeleteEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onUserAfterDelete(AfterDeleteEvent $event): void
+    {
+        $userId = ArrayHelper::getValue($event->getUser(), 'id', 0, 'int');
+
+        if ($event->getDeletingResult() && $userId > 0) {
+            $this->drafts()->deleteOwner($userId);
+        }
+    }
+
+    /**
+     * Execute one draft operation of the com_ajax endpoint.
+     *
+     * The plugin checks authentication itself, so that an expired session gets a JSON answer, not a login page.
+     *
+     * @param   AjaxEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
      */
     #[AllowUnauthorizedAdministratorAccess]
     public function onAjaxAutosave(AjaxEvent $event): void
     {
-        $app = $this->getApplication();
-        if (!$app instanceof CMSApplication) {
-            return;
-        }
-        $input         = $app->getInput();
-        $app->mimeType = 'application/json';
-        $app->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+        $app   = $this->getApplication();
+        $input = $app->getInput();
+        $user  = $app->getIdentity();
         $app->setHeader('Cache-Control', 'no-store', true);
-        $app->setHeader('X-Content-Type-Options', 'nosniff', true);
 
         try {
-            if (!$app->isClient('administrator')) {
-                $this->failure($event, 'backend_access_denied', 'Backend access is denied.', 403);
-                return;
-            }
-
-            $user = $app->getIdentity();
-
-            if ($user === null || (int) $user->id <= 0 || $user->guest || $app->getSession()->isNew()) {
-                $this->failure($event, 'authentication_required', 'Authentication is required.', 401);
-
-                return;
+            if (!$app->isClient('administrator') || $user === null || $user->guest) {
+                throw new AutosaveException('authentication_required', 'Authentication is required.');
             }
 
             if (!$user->authorise('core.login.admin')) {
-                $this->failure($event, 'backend_access_denied', 'Backend access is denied.', 403);
-
-                return;
+                throw new AutosaveException('forbidden', 'Backend access is denied.');
             }
 
-            if (strtoupper($input->getMethod()) !== 'POST') {
-                $app->setHeader('Allow', 'POST', true);
-                $this->failure($event, 'method_not_allowed', 'Only POST requests are supported.', 405);
-
-                return;
+            // The script sends the token in the X-CSRF-Token header, which Session::checkToken() reads first.
+            // A guest never gets here, so the check cannot redirect an expired session to the login page.
+            if ($input->getMethod() !== 'POST' || !$app->checkToken()) {
+                throw new AutosaveException('invalid_token', 'The security token is invalid.');
             }
 
-            if (
-                $input->server->getString('HTTP_X_CSRF_TOKEN', '') === ''
-                || !$app->checkToken('post')
-            ) {
-                $this->failure($event, 'invalid_csrf_token', 'The security token is invalid.', 403);
+            $operation = self::TASKS[$input->getCmd('task', '')] ?? null;
+            $request   = json_decode($input->json->getRaw(), true, 32, JSON_THROW_ON_ERROR);
 
-                return;
+            if ($operation === null || !\is_array($request)) {
+                throw new \InvalidArgumentException('The Autosave request is invalid.');
             }
 
-            $task = $input->getString('task', '');
-
-            if (!isset(self::TASKS[$task])) {
-                $this->failure($event, 'unsupported_operation', 'The Autosave operation is unsupported.', 400);
-
-                return;
-            }
-
-            if ($input->getCmd('format', '') !== 'json') {
-                $this->failure($event, 'invalid_request', 'The Autosave request is invalid.', 400);
-
-                return;
-            }
-
-            if (!$this->isJsonContentType($input->server->getString('CONTENT_TYPE', ''))) {
-                $this->failure($event, 'unsupported_media_type', 'The request media type is unsupported.', 415);
-
-                return;
-            }
-
-            $declaredLength = $input->server->getString('CONTENT_LENGTH', '');
-
-            if ($declaredLength !== '' && ctype_digit($declaredLength) && (int) $declaredLength > self::MAX_REQUEST_BYTES) {
-                $this->failure($event, 'request_too_large', 'The request is too large.', 413);
-
-                return;
-            }
-
-            $raw = (string) $input->json->getRaw();
-
-            if (\strlen($raw) > self::MAX_REQUEST_BYTES) {
-                $this->failure($event, 'request_too_large', 'The request is too large.', 413);
-
-                return;
-            }
-
-            try {
-                $root    = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
-                $request = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
-            } catch (\JsonException $exception) {
-                $this->failure($event, 'malformed_json', 'The JSON request is malformed.', 400);
-
-                return;
-            }
-
-            if (!$root instanceof \stdClass || !\is_array($request)) {
-                $this->failure($event, 'invalid_request', 'The Autosave request is invalid.', 400);
-
-                return;
-            }
-
+            // Read the user state before closing the session, so this request cannot write an older session
+            // over a native save that ends meanwhile. FormController holds the IDs open for editing there.
+            $userState = $app->getSession()->get('registry');
+            $userState = $userState instanceof Registry ? clone $userState : new Registry();
             $app->getSession()->close();
-            $result = ($this->getDrafts)()->execute(self::TASKS[$task], $request, $user, new Date('now', 'UTC'));
-            $app->setHeader('status', 200, true);
+
+            $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'), $userState);
             $event->updateEventResult(new JsonResponse($this->formatResult($result), null, false, true));
-        } catch (\InvalidArgumentException $exception) {
+        } catch (\InvalidArgumentException | \JsonException) {
             $this->failure($event, 'invalid_request', 'The Autosave request is invalid.', 400);
         } catch (AutosaveException $exception) {
-            $this->failure(
-                $event,
-                $exception->getErrorCode(),
-                $exception->getMessage(),
-                self::DOMAIN_STATUS[$exception->getErrorCode()] ?? 422
-            );
+            $this->failure($event, $exception->getErrorCode(), $exception->getMessage(), self::STATUS[$exception->getErrorCode()] ?? 422);
         } catch (\Throwable $exception) {
-            try {
-                $app->getLogger()->error('An unexpected Autosave request failure occurred.', ['exception_class' => $exception::class]);
-            } catch (\Throwable) {
-                // Logging failures must not expose internal exception messages through com_ajax.
-            }
+            // No payload, request, stack trace or exception text belongs in the response or in normal logs.
+            $app->getLogger()->error('An unexpected Autosave request failure occurred.', ['exception_class' => $exception::class]);
             $this->failure($event, 'internal_error', 'The Autosave request could not be completed.', 500);
         }
     }
 
-    private function isJsonContentType(string $value): bool
+    /**
+     * Clear the user's drafts of the item that the native model saved. A failure never changes the native save.
+     *
+     * @param   Model\AfterSaveEvent  $event  The event instance.
+     *
+     * @return  void
+     */
+    private function reconcileSave(Model\AfterSaveEvent $event): void
     {
-        $parts = array_map('trim', explode(';', $value));
+        $app = $this->getApplication();
 
-        if (strcasecmp(array_shift($parts) ?? '', 'application/json') !== 0) {
-            return false;
+        if (!$app->isClient('administrator')) {
+            return;
         }
 
-        foreach ($parts as $parameter) {
-            if (
-                $parameter === ''
-                || preg_match('/^[A-Za-z][A-Za-z0-9_-]*\\s*=\\s*(?:"[^"]*"|[A-Za-z0-9._-]+)$/D', $parameter) !== 1
-            ) {
-                return false;
-            }
+        $input   = $app->getInput();
+        $context = $event->getContext();
+        $table   = $event->getItem();
+
+        // ComponentDispatcher splits a task such as article.apply into the controller and its task before the save.
+        $controller = $input->getCmd('controller', '');
+        $task       = $input->getCmd('task', '');
+
+        if (str_contains($task, '.')) {
+            [$controller, $task] = explode('.', $task, 2);
         }
 
-        return true;
+        // FormController is named after its item and AdminModel names its context after the model, e.g.
+        // article.apply saves com_content.article. Other items saved by the same request keep their drafts.
+        if (
+            $input->getCmd('option', '') . '.' . $controller !== $context
+            || !\in_array($task, DraftStore::SAVE_TASKS, true)
+            || !$table instanceof Table
+        ) {
+            return;
+        }
+
+        try {
+            $this->drafts()->reconcileSave($app, $context, $table, $task, new Date('now', 'UTC'));
+        } catch (AutosaveException) {
+            // A context without drafts has nothing to clear.
+        } catch (\Throwable $exception) {
+            $app->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
+        }
+    }
+
+    /**
+     * Get the draft service, which only requests that need it create.
+     */
+    private function drafts(): DraftService
+    {
+        return $this->drafts ??= new DraftService(new AutosaveContextResolver($this->getApplication()), new DraftStore($this->getDatabase()));
+    }
+
+    /**
+     * Render a layout of the plugin, e.g. default.
+     */
+    private function render(string $layout, array $variables = []): string
+    {
+        extract($variables);
+        ob_start();
+
+        // A layout that fails must not leave its output buffer open on the page.
+        try {
+            include PluginHelper::getLayoutPath('system', 'autosave', $layout);
+        } finally {
+            $html = ob_get_clean();
+        }
+
+        return $html;
     }
 
     private function failure(AjaxEvent $event, string $code, string $message, int $status): void
@@ -229,16 +421,18 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         $event->updateEventResult(new JsonResponse(['code' => $code], $message, true, true));
     }
 
-    private function formatResult(?array $result): ?array
+    private function formatResult(array $result): array
     {
-        if ($result === null) {
-            return null;
+        if (isset($result['updated_at'])) {
+            $result['updated_at'] = (new Date($result['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z');
         }
 
-        foreach (['created_at', 'updated_at', 'expires_at'] as $key) {
-            if (isset($result[$key]) && \is_string($result[$key])) {
-                $result[$key] = (new Date($result[$key], 'UTC'))->format('Y-m-d\\TH:i:s\\Z');
-            }
+        // The listed drafts show their dates as Versions shows the dates of versions, in the user's time zone.
+        foreach ($result['candidates'] ?? [] as $index => $draft) {
+            $result['candidates'][$index] = DraftView::dateLabels($draft) + [
+                'updated_at' => (new Date($draft['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+                'expires_at' => (new Date($draft['expires_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+            ] + $draft;
         }
 
         return $result;

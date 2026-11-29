@@ -10,38 +10,84 @@
 namespace Joomla\CMS\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
+use Joomla\CMS\Application\CMSWebApplicationInterface;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Form\Form;
+use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\Text;
-use Joomla\CMS\Layout\LayoutHelper;
-use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\Router\Route;
-use Joomla\CMS\Toolbar\Button\HelpButton;
-use Joomla\CMS\Toolbar\Button\InlinehelpButton;
-use Joomla\CMS\Toolbar\Button\SeparatorButton;
-use Joomla\CMS\Toolbar\Toolbar;
 use Joomla\CMS\User\User;
-use Joomla\CMS\WebAsset\Exception\UnknownAssetException;
-use Joomla\CMS\WebAsset\Exception\UnsatisfiedDependencyException;
-use Joomla\CMS\WebAsset\WebAssetManager;
-use Joomla\Registry\Registry;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Draft controls and toolbar status for administrator forms.
+ * Draft controls for administrator edit forms.
  *
  * @since  __DEPLOY_VERSION__
  */
 final class DraftView
 {
     /**
+     * The name of the native edit form. Every core edit layout names its form adminForm.
+     *
+     * @var    string
+     * @since  __DEPLOY_VERSION__
+     */
+    public const FORM_NAME = 'adminForm';
+
+    /**
+     * The ID of the draft controls.
+     *
+     * @var    string
+     * @since  __DEPLOY_VERSION__
+     */
+    public const CONTROLS_ID = 'plg-system-autosave';
+
+    /**
+     * The language strings that the draft controls show from JavaScript.
+     *
+     * JYES and JNO label the buttons of JoomlaDialog.confirm(), as the toolbar layouts load them.
+     *
+     * @var    string[]
+     * @since  __DEPLOY_VERSION__
+     */
+    private const SCRIPT_STRINGS = [
+        'JCLOSE',
+        'JNO',
+        'JSELECT',
+        'JYES',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_ADDED',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_CHANGES',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_CURRENT',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_DRAFT',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_FIELD',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_NONE',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_REMOVED',
+        'PLG_SYSTEM_AUTOSAVE_COMPARE_TITLE',
+        'PLG_SYSTEM_AUTOSAVE_DIALOG_SELECT_ONE',
+        'PLG_SYSTEM_AUTOSAVE_DIALOG_TITLE',
+        'PLG_SYSTEM_AUTOSAVE_DIALOG_UNAVAILABLE',
+        'PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_ALL',
+        'PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_SELECTED',
+        'PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_TITLE',
+        'PLG_SYSTEM_AUTOSAVE_DISCARDED',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_TRANSPORT',
+        'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM',
+        'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT',
+        'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_TITLE',
+        'PLG_SYSTEM_AUTOSAVE_RESTORED',
+    ];
+
+    /**
      * Constructor.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   DraftService             $drafts    The draft service.
+     * @param   AutosaveContextResolver  $resolver  Resolves the provider of a context.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     public function __construct(private readonly DraftService $drafts, private readonly AutosaveContextResolver $resolver)
     {
@@ -53,11 +99,12 @@ final class DraftView
      * @param   CMSApplicationInterface  $application  The native administrator application.
      * @param   HtmlDocument             $document     The native edit document.
      * @param   User                     $user         The authenticated native editor.
+     * @param   string                   $context      The context of the form, e.g. com_content.article.
      * @param   Form                     $form         The prepared edit form.
-     * @param   object                   $item         The saved item, separate from form values.
-     * @param   array                    $integration  Context, form/status IDs and save tasks.
+     * @param   object                   $item         The form data, holding the ID of a saved item.
+     * @param   integer                  $interval     The longest time between autosaves of a changed form, in seconds.
      *
-     * @return  boolean  Whether optional draft controls can be mounted.
+     * @return  void
      *
      * @since  __DEPLOY_VERSION__
      */
@@ -65,128 +112,74 @@ final class DraftView
         CMSApplicationInterface $application,
         HtmlDocument $document,
         User $user,
+        string $context,
         Form $form,
         object $item,
-        array $integration
-    ): bool {
-        try {
-            if (!$application->isClient('administrator') || !PluginHelper::isEnabled('system', 'autosave')) {
-                return false;
-            }
-            $forms = $document->getScriptOptions('plg_system_autosave.forms');
-            if (isset($forms[$integration['formId']])) {
-                return false;
-            }
-            $params = new Registry(PluginHelper::getPlugin('system', 'autosave')->params);
-            $application->getLanguage()->load('plg_system_autosave', JPATH_ADMINISTRATOR)
-                || $application->getLanguage()->load('plg_system_autosave', JPATH_PLUGINS . '/system/autosave');
-            $assets = $document->getWebAssetManager();
-            $assets->getRegistry()->addExtensionRegistryFile('plg_system_autosave');
-            // Resolve only the optional asset graph before activating it on the native document.
-            $validation = new WebAssetManager($assets->getRegistry());
-            $validation->useScript('plg_system_autosave.draft-form')->getAssets('script', true);
-            $assets->useScript('plg_system_autosave.draft-form');
-            Text::script('JYES');
-            Text::script('JNO');
-        } catch (UnknownAssetException | UnsatisfiedDependencyException) {
-            // Render the form without draft controls when assets are unavailable.
-            return false;
-        } catch (\Throwable $exception) {
-            $this->logFailure($application, 'Optional draft assets could not be prepared.', $exception);
+        int $interval = 30
+    ): void {
+        $application->getLanguage()->load('plg_system_autosave', JPATH_ADMINISTRATOR);
+        $assets = $document->getWebAssetManager();
+        $assets->getRegistry()->addExtensionRegistryFile('plg_system_autosave');
+        $assets->useScript('plg_system_autosave.draft-form');
 
-            return false;
+        foreach (self::SCRIPT_STRINGS as $key) {
+            Text::script($key);
         }
+
+        // FormController names its tasks and session data after the controller, e.g. article.reload.
+        [$option, $controller] = explode('.', $context, 2);
+
+        // Session data means the form shows unsaved values, after a failed save or a restore.
+        $unsaved       = $application instanceof CMSWebApplicationInterface
+            && !empty($application->getUserState($option . '.edit.' . $controller . '.data'));
         $configuration = [
-            'available' => false,
-            'formId'    => $integration['formId'],
-            'statusId'  => $integration['statusId'],
-            'saveTasks' => $integration['saveTasks'],
-            'interval'  => max(1, (int) $params->get('interval', 30)) * 1000,
+            'available'  => false,
+            'formId'     => self::FORM_NAME,
+            'statusId'   => self::CONTROLS_ID,
+            'saveTasks'  => array_map(static fn (string $task): string => $controller . '.' . $task, DraftStore::SAVE_TASKS),
+            'reloadTask' => $controller . '.reload',
+            'unsaved'    => $unsaved,
+            'interval'   => max(1, $interval) * 1000,
         ];
 
         try {
-            $provider = $this->resolver->resolve($integration['context']);
+            $descriptor = $this->resolver->resolve($context)->describe($form, $item, $user);
 
-            $descriptor = $provider->describe($form, $item, $user);
-            $binding    = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
-            $configuration += [
-                'draftId'     => $binding['draft_id'],
-                'version'     => $descriptor['version'],
-                'creating'    => $descriptor['target'] === null,
-                'context'     => $descriptor['context'],
-                'fields'      => $descriptor['fields'],
-                'excluded'    => $descriptor['excluded'],
-                'unsupported' => $descriptor['unsupported'] ?? [],
-                'locale'      => $application->getLanguage()->getTag(),
-                'timeZone'    => $user->getTimezone()->getName(),
-                'endpoint'    => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
-            ];
-            foreach ($configuration['fields'] as &$field) {
-                $field['label'] = Text::_($field['label']);
-            }
-            unset($field);
-            $configuration['available'] = true;
+            // The whole form is stored; the binding keeps only the names of fields never stored.
+            $descriptor['excluded_fields'] = DraftPayload::excludedNames($form);
+            $binding                       = $this->drafts->open($application, $user, $descriptor, new Date('now', 'UTC'));
+            $configuration                 = [
+                'available' => true,
+                'draftId'   => $binding['draft_id'],
+                'context'   => $descriptor['context'],
+                'creating'  => $descriptor['target'] === null,
+                'endpoint'  => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
+            ] + $configuration;
         } catch (AutosaveException $exception) {
             $configuration['errorCode'] = $exception->getErrorCode();
-            if ($exception->getErrorCode() === 'draft_limit_reached') {
-                try {
-                    $configuration += [
-                        'quota'    => $this->drafts->allocations($user),
-                        'locale'   => $application->getLanguage()->getTag(),
-                        'timeZone' => $user->getTimezone()->getName(),
-                        'endpoint' => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
-                    ];
-                } catch (AutosaveException) {
-                    // Keep the quota warning if allocation metadata is unavailable.
-                } catch (\Throwable $exception) {
-                    $this->logFailure($application, 'Optional draft allocation metadata could not be listed.', $exception);
-                }
-            }
         } catch (\Throwable $exception) {
+            // The form stays usable, and the status tells that autosave is unavailable.
             $configuration['errorCode'] = 'service_unavailable';
-            $this->logFailure($application, 'Optional draft form setup failed.', $exception);
+            $application->getLogger()->warning('Optional draft form setup failed.', ['exception_class' => $exception::class]);
         }
 
-        $forms[$integration['formId']] = $configuration;
-        $document->addScriptOptions('plg_system_autosave.forms', $forms, false);
-
-        return true;
+        $document->addScriptOptions('plg_system_autosave', $configuration);
     }
 
     /**
-     * Log the failed operation and exception class.
+     * Format when a draft was saved and when it expires, as the Versions list formats the date of a version.
+     *
+     * @param   array  $draft  The draft, with its UTC dates updated_at and expires_at.
+     *
+     * @return  array{updated_label: string, expires_label: string}
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    private function logFailure(CMSApplicationInterface $application, string $message, \Throwable $exception): void
+    public static function dateLabels(array $draft): array
     {
-        try {
-            $application->getLogger()->warning($message, ['exception_class' => $exception::class]);
-        } catch (\Throwable) {
-            // Continue rendering if logging fails.
-        }
-    }
-
-    /**
-     * Place compact status after native actions and before utility buttons.
-     *
-     * @param   Toolbar  $toolbar  The native edit toolbar.
-     * @param   string   $id       The status layout ID.
-     *
-     * @return  void
-     *
-     * @since  __DEPLOY_VERSION__
-     */
-    public static function addStatus(Toolbar $toolbar, string $id): void
-    {
-        $items    = $toolbar->getItems();
-        $position = \count($items);
-        foreach ($items as $index => $item) {
-            if ($item instanceof SeparatorButton || $item instanceof HelpButton || $item instanceof InlinehelpButton) {
-                $position = $index;
-                break;
-            }
-        }
-        $status = $toolbar->customHtml(LayoutHelper::render('joomla.autosave.draft', ['part' => 'status', 'id' => $id]), 'autosave-status');
-        array_splice($items, $position, 0, [$status]);
-        $toolbar->setItems($items);
+        return [
+            'updated_label' => HTMLHelper::_('date', $draft['updated_at'], Text::_('DATE_FORMAT_LC6')),
+            'expires_label' => HTMLHelper::_('date', $draft['expires_at'], Text::_('DATE_FORMAT_LC6')),
+        ];
     }
 }

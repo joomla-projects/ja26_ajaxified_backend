@@ -14,32 +14,26 @@ namespace Joomla\CMS\Autosave;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Discoverable component Autosave capability.
+ * The interface for a component whose administrator edit forms keep drafts.
  *
  * @since  __DEPLOY_VERSION__
  */
 interface AutosaveServiceInterface
 {
     /**
-     * Return the exact qualified contexts supported by the component.
+     * Returns the contexts whose edit forms keep drafts, with their options.
      *
-     * Contexts are associative keys. Values are component-defined and are not
-     * interpreted by Autosave capability discovery.
+     * The context names the component and the view, model and controller of its edit form,
+     * e.g. com_content.article. The options are:
+     * - scope:    The request variables that tell where a new item belongs, as the controller
+     *             appends them to the edit URL, e.g. ['extension'] for a category.
+     * - form:     The start of the form name, when the model does not name its form after the context.
      *
-     * @return  array<string, mixed>
+     * The model of the context saves the item to a table, as AdminModel does.
+     *
+     * @return  array<string, array{scope?: string[], form?: string}>
      *
      * @since   __DEPLOY_VERSION__
      */
     public function getAutosaveContexts(): array;
-
-    /**
-     * Return the component-owned provider for an exact supported context.
-     *
-     * @param   string  $context  The exact qualified context.
-     *
-     * @return  DraftProviderInterface
-     *
-     * @since   __DEPLOY_VERSION__
-     */
-    public function getAutosaveProvider(string $context): DraftProviderInterface;
 }

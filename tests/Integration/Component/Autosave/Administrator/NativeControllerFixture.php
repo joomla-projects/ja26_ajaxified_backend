@@ -46,15 +46,15 @@ trait NativeControllerFixture
 
     private function controllerApplication(Input $input, bool $allowed = true, array &$states = []): array
     {
-        $user        = $this->createMock(User::class);
+        $user        = $this->createStub(User::class);
         $user->id    = 7;
         $user->guest = false;
         $user->method('authorise')->willReturn($allowed);
-        $session = $this->createMock(SessionInterface::class);
+        $session = $this->createStub(SessionInterface::class);
         $session->method('get')->willReturnCallback(static fn ($key, $default = null) => $key === 'user' ? $user : $default);
         $session->method('getToken')->willReturn('draft-test-token');
         $session->method('isNew')->willReturn(false);
-        $app = $this->createMock(CMSApplication::class);
+        $app = $this->createStub(CMSApplication::class);
         $app->method('getIdentity')->willReturn($user);
         $app->method('getInput')->willReturn($input);
         $app->method('getSession')->willReturn($session);

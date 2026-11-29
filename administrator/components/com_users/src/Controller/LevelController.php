@@ -12,10 +12,8 @@ namespace Joomla\Component\Users\Administrator\Controller;
 
 use Joomla\CMS\Access\Access;
 use Joomla\CMS\Access\Exception\NotAllowed;
-use Joomla\CMS\Autosave\DraftService;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\MVC\Controller\FormController;
-use Joomla\CMS\MVC\Model\BaseDatabaseModel;
 use Joomla\CMS\Router\Route;
 
 // phpcs:disable PSR1.Files.SideEffects
@@ -123,18 +121,5 @@ class LevelController extends FormController
         }
 
         $this->setRedirect('index.php?option=com_users&view=levels');
-    }
-
-    /**
-     * Reconcile private drafts after the authoritative native success hook.
-     *
-     * @inheritDoc
-     * @since  __DEPLOY_VERSION__
-     */
-    protected function postSaveHook(BaseDatabaseModel $model, $validData = [])
-    {
-        parent::postSaveHook($model, $validData);
-
-        DraftService::reconcileNativeModelSave($this->app, $this->input, $model, 'com_users.level', $this->getTask(), 'id', []);
     }
 }

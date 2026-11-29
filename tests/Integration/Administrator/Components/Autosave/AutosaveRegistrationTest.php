@@ -23,6 +23,8 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
     private mixed $previousDatabase;
     private mixed $previousContainer;
     private mixed $previousApplication;
+    private mixed $previousLanguage;
+    private mixed $previousPlugins;
 
     public function getSchemasToLoad(): array
     {
@@ -58,8 +60,24 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
         $container->share(\Joomla\Database\DatabaseInterface::class, $db);
         $containerProperty->setValue(null, $container);
         $this->previousApplication = Factory::$application;
-        $application               = $this->createMock(\Joomla\CMS\Application\CMSApplication::class);
-        $application->method('getDispatcher')->willReturn(new \Joomla\Event\Dispatcher());
+        $this->previousLanguage    = Factory::$language;
+        Factory::$language         = new \Joomla\CMS\Language\Language('en-GB', false);
+        $plugins                   = new \ReflectionProperty(\Joomla\CMS\Plugin\PluginHelper::class, 'plugins');
+        $this->previousPlugins     = $plugins->getValue();
+        $plugins->setValue(null, []);
+        $dispatcher                = new \Joomla\Event\Dispatcher();
+        $factory                   = new \Joomla\CMS\MVC\Factory\MVCFactory('Joomla\\Component\\Scheduler');
+        $factory->setDatabase($db);
+        $factory->setDispatcher($dispatcher);
+        $factory->setCacheControllerFactory(new \Joomla\CMS\Cache\CacheControllerFactory());
+        $scheduler = new \Joomla\Component\Scheduler\Administrator\Extension\SchedulerComponent($this->createStub(\Joomla\CMS\Dispatcher\ComponentDispatcherFactoryInterface::class));
+        $scheduler->setMVCFactory($factory);
+        $user        = new \Joomla\CMS\User\User();
+        $user->id    = 42;
+        $application = $this->createStub(\Joomla\CMS\Application\CMSApplication::class);
+        $application->method('getDispatcher')->willReturn($dispatcher);
+        $application->method('bootComponent')->willReturn($scheduler);
+        $application->method('getIdentity')->willReturn($user);
         Factory::$application = $application;
         $db->setQuery('DELETE FROM #__assets')->execute();
         foreach ([[1, 0, 0, 3, 0, 'root.1'], [73, 1, 1, 2, 1, 'com_scheduler']] as [$id, $parent, $left, $right, $level, $name]) {
@@ -69,8 +87,8 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
         if ($this->family() === 'postgresql') {
             $db->setQuery("SELECT setval('#__assets_id_seq', 1000, false)")->execute();
         }
-        $db->setQuery('DELETE FROM #__extensions WHERE element = ' . $db->quote('com_autosave')
-            . ' OR (element = ' . $db->quote('autosave') . ' AND folder IN (' . $db->quote('task') . ',' . $db->quote('system') . '))')->execute();
+        $db->setQuery('DELETE FROM #__extensions WHERE element = ' . $db->quote('autosave')
+            . ' AND folder IN (' . $db->quote('task') . ',' . $db->quote('system') . ')')->execute();
         $db->setQuery('DELETE FROM #__scheduler_tasks WHERE type = ' . $db->quote('autosave.cleanup'))->execute();
         $this->execute($this->migration());
     }
@@ -79,57 +97,59 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
     {
         Factory::$database    = $this->previousDatabase;
         Factory::$application = $this->previousApplication;
+        Factory::$language    = $this->previousLanguage;
+        (new \ReflectionProperty(\Joomla\CMS\Plugin\PluginHelper::class, 'plugins'))->setValue(null, $this->previousPlugins);
         (new \ReflectionProperty(Factory::class, 'container'))->setValue(null, $this->previousContainer);
         parent::tearDown();
     }
 
-    private function updateAssets(): void
+    /**
+     * Run the native update postflight, as an update from the given version does.
+     */
+    private function postflight(string $fromVersion = '6.2.0'): void
     {
         require_once JPATH_ADMINISTRATOR . '/components/com_admin/script.php';
-        $installer = $this->createMock(Installer::class);
-        $installer->expects($this->never())->method('abort');
         $script = new \JoomlaInstallerScript();
         $script->setErrorCollector(function (string $context, \Throwable $error): void {
             $this->fail($context . ': ' . $error->getMessage());
         });
-        $this->assertTrue($script->updateAssets($installer));
+        (new \ReflectionProperty($script, 'fromVersion'))->setValue($script, $fromVersion);
+        $this->assertTrue($script->postflight('update', $this->createStub(Installer::class)));
     }
 
-    public function testNativeUpgradeCreatesTheTaskAssetUnderTheExistingScheduler(): void
+    private function task(): ?array
     {
-        $db     = $this->getDBDriver();
-        $before = $db->setQuery("SELECT * FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadAssoc();
-        $this->updateAssets();
-        $after = $db->setQuery("SELECT * FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadAssoc();
-        $this->assertGreaterThan(0, (int) $after['asset_id']);
-        $asset = $db->setQuery('SELECT * FROM #__assets WHERE id = ' . (int) $after['asset_id'])->loadAssoc();
-        $this->assertSame('com_scheduler.task.' . $after['id'], $asset['name']);
+        return $this->getDBDriver()->setQuery("SELECT * FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadAssoc();
+    }
+
+    public function testUpdateCreatesTheTaskWithItsAssetThroughTheSchedulerModel(): void
+    {
+        $db = $this->getDBDriver();
+        $this->assertNull($this->task(), 'The update SQL does not create the task.');
+
+        $this->postflight();
+
+        $task = $this->task();
+        $this->assertSame('Autosave Retention Cleanup', $task['title']);
+        $this->assertSame(1, (int) $task['state']);
+        $this->assertSame(42, (int) $task['created_by']);
+        $this->assertSame('PT1H', json_decode($task['cron_rules'], true)['exp']);
+        $this->assertNotNull($task['next_execution']);
+        $asset = $db->setQuery('SELECT * FROM #__assets WHERE id = ' . (int) $task['asset_id'])->loadAssoc();
+        $this->assertSame('com_scheduler.task.' . $task['id'], $asset['name']);
         $this->assertSame(73, (int) $asset['parent_id']);
         $this->assertSame(2, (int) $asset['level']);
         $parent = $db->setQuery('SELECT lft, rgt FROM #__assets WHERE id = 73')->loadAssoc();
         $this->assertGreaterThan((int) $parent['lft'], (int) $asset['lft']);
         $this->assertLessThan((int) $parent['rgt'], (int) $asset['rgt']);
-        unset($before['asset_id'], $after['asset_id']);
-        $this->assertSame($before, $after, 'Creating permissions must not rewrite task settings or schedule.');
     }
 
-    public function testRepeatedNativeUpgradePreservesTaskRulesAndRepairsOnlyTheAssetLink(): void
+    public function testUpdatesFromThisVersionOnDoNotAddTheTask(): void
     {
-        $db = $this->getDBDriver();
-        $this->updateAssets();
-        $task  = $db->setQuery("SELECT * FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadAssoc();
-        $rules = '{"core.edit":{"3":false}}';
-        $db->setQuery('UPDATE #__assets SET rules = ' . $db->quote($rules) . ' WHERE id = ' . (int) $task['asset_id'])->execute();
-        $db->setQuery("UPDATE #__scheduler_tasks SET asset_id = 0, state = 0, params = '{\"custom_choice\":true}' WHERE id = " . (int) $task['id'])->execute();
-        $this->execute($this->migration());
-        $this->updateAssets();
-        $this->updateAssets();
-        $after = $db->setQuery("SELECT * FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadAssoc();
-        $this->assertSame((int) $task['asset_id'], (int) $after['asset_id']);
-        $this->assertSame(0, (int) $after['state']);
-        $this->assertSame('{"custom_choice":true}', $after['params']);
-        $this->assertSame($rules, $db->setQuery('SELECT rules FROM #__assets WHERE id = ' . (int) $after['asset_id'])->loadResult());
-        $this->assertSame(1, (int) $db->setQuery('SELECT COUNT(*) FROM #__assets WHERE name = ' . $db->quote('com_scheduler.task.' . $task['id']))->loadResult());
+        $this->postflight('6.3.0');
+        $this->postflight('6.4.0');
+
+        $this->assertNull($this->task());
     }
 
     public function testRegistrationIsIdempotentAndUsesNativeHourlyTaskDefaults(): void
@@ -144,22 +164,22 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
             $this->assertSame(1, (int) $rows[0]['locked']);
             $this->assertSame(0, (int) $rows[0]['protected']);
         }
-        $this->assertSame(0, (int) $db->setQuery('SELECT COUNT(*) FROM #__extensions WHERE element = ' . $db->quote('com_autosave'))->loadResult());
-        $tasks = $db->setQuery('SELECT * FROM #__scheduler_tasks WHERE type = ' . $db->quote('autosave.cleanup'))->loadAssocList();
-        $this->assertCount(1, $tasks);
-        $this->assertSame(1, (int) $tasks[0]['state']);
-        $this->assertSame('PT1H', json_decode($tasks[0]['cron_rules'], true)['exp']);
+        $this->assertNull($this->task(), 'The update SQL does not create the task.');
     }
 
     public function testExistingAdministratorTaskAndPluginChoicesArePreserved(): void
     {
         $db     = $this->getDBDriver();
         $choice = '{"administrator_choice":true}';
+        $this->postflight();
         $db->setQuery('UPDATE #__scheduler_tasks SET state = 0, execution_rules = ' . $db->quote($choice)
             . ' WHERE type = ' . $db->quote('autosave.cleanup'))->execute();
         $db->setQuery('UPDATE #__extensions SET enabled = 0, params = ' . $db->quote($choice)
             . ' WHERE folder IN (' . $db->quote('task') . ',' . $db->quote('system') . ') AND element = ' . $db->quote('autosave'))->execute();
         $this->execute($this->migration());
+        $this->postflight();
+        $this->postflight('6.3.0-alpha1');
+        $this->assertSame(1, (int) $db->setQuery("SELECT COUNT(*) FROM #__scheduler_tasks WHERE type = 'autosave.cleanup'")->loadResult());
         $task    = $db->setQuery('SELECT state, execution_rules FROM #__scheduler_tasks WHERE type = ' . $db->quote('autosave.cleanup'))->loadAssoc();
         $plugins = $db->setQuery('SELECT enabled, params FROM #__extensions WHERE folder IN (' . $db->quote('task') . ',' . $db->quote('system')
             . ') AND element = ' . $db->quote('autosave'))->loadAssocList();
@@ -223,9 +243,6 @@ class AutosaveRegistrationTest extends IntegrationTestCase implements DBTestInte
             };
             $this->assertNotEmpty($indexes('#__autosave_drafts'));
             $this->assertSame($indexes('#__autosave_drafts'), $indexes('#__fresh_autosave_drafts'));
-            foreach (['autosave_continuations', 'autosave_generations', 'autosave_canonical_actions'] as $retired) {
-                $this->assertNotContains($db->getPrefix() . $retired, $db->getTableList());
-            }
         } finally {
             $db->dropTable('#__fresh_autosave_drafts', true);
         }

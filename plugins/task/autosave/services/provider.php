@@ -10,10 +10,10 @@
 
 \defined('_JEXEC') or die;
 
-use Joomla\CMS\Autosave\DraftStore;
 use Joomla\CMS\Extension\PluginInterface;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Plugin\PluginHelper;
+use Joomla\Database\DatabaseInterface;
 use Joomla\DI\Container;
 use Joomla\DI\ServiceProviderInterface;
 use Joomla\Plugin\Task\Autosave\Extension\Autosave;
@@ -29,11 +29,9 @@ return new class () implements ServiceProviderInterface {
         $container->set(
             PluginInterface::class,
             $container->lazy(Autosave::class, function (Container $container) {
-                $plugin = new Autosave(
-                    (array) PluginHelper::getPlugin('task', 'autosave'),
-                    $container->get(DraftStore::class)
-                );
+                $plugin = new Autosave((array) PluginHelper::getPlugin('task', 'autosave'));
                 $plugin->setApplication(Factory::getApplication());
+                $plugin->setDatabase($container->get(DatabaseInterface::class));
 
                 return $plugin;
             })

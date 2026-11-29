@@ -2,7 +2,7 @@
 <form>
 	<fields name="fieldparams">
 		<fieldset name="fieldparams">
-			<field autosave="true"
+			<field
 				name="schemes"
 				type="list"
 				label="PLG_FIELDS_URL_PARAMS_SCHEMES_LABEL"
@@ -18,7 +18,7 @@
 				<option value="mailto">MAILTO</option>
 			</field>
 
-			<field autosave="true"
+			<field
 				name="relative"
 				type="list"
 				label="PLG_FIELDS_URL_PARAMS_RELATIVE_LABEL"
@@ -30,7 +30,7 @@
 				<option value="0">JNO</option>
 			</field>
 
-			<field autosave="true"
+			<field
 				name="show_url"
 				type="radio"
 				label="PLG_FIELDS_URL_PARAMS_SHOW_URL"

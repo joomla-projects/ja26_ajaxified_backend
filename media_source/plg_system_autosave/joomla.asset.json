@@ -8,11 +8,14 @@
     {
       "name": "plg_system_autosave.draft-form",
       "type": "script",
-      "uri": "plg_system_autosave/draft-form-startup.min.js",
+      "uri": "plg_system_autosave/draft-form.min.js",
       "dependencies": [
         "core",
+        "diff",
         "editors",
-        "joomla.dialog"
+        "joomla.dialog",
+        "list-view",
+        "messages"
       ],
       "attributes": {
         "type": "module"

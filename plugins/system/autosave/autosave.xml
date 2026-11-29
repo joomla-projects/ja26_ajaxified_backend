@@ -13,6 +13,7 @@
 	<files>
 		<folder plugin="autosave">services</folder>
 		<folder>src</folder>
+		<folder>tmpl</folder>
 	</files>
 	<media destination="plg_system_autosave" folder="media">
 		<filename>joomla.asset.json</filename>

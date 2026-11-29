@@ -13,7 +13,6 @@ namespace Joomla\Component\Menus\Administrator\Extension;
 use Joomla\CMS\Association\AssociationServiceInterface;
 use Joomla\CMS\Association\AssociationServiceTrait;
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Extension\BootableExtensionInterface;
 use Joomla\CMS\Extension\MVCComponent;
 use Joomla\CMS\HTML\HTMLRegistryAwareTrait;
@@ -35,12 +34,21 @@ class MenusComponent extends MVCComponent implements
     AutosaveServiceInterface
 {
     use AssociationServiceTrait;
-    use AutosaveServiceTrait;
     use HTMLRegistryAwareTrait;
 
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_menus.menu' => true, 'com_menus.item' => true];
+        return [
+            'com_menus.menu' => ['scope' => ['client_id']],
+            'com_menus.item' => ['scope' => ['client_id', 'menutype']],
+        ];
     }
 
     /**

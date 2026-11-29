@@ -2,175 +2,112 @@
  * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
  * @license    GNU General Public License version 2 or later; see LICENSE.txt
  */
-
-import DraftRuntime, { creationRecovery, requestDraft } from './drafts.es6.js';
 import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
-import { availableControl, readControl, restoreControl } from './draft-controls.es6.js';
+import DraftRuntime from './drafts.es6.js';
+import { capture, watch } from './form-state.es6.js';
+import { compareDraft, restoreDraft } from './draft-compare.es6.js';
+import {
+  errorMessage, fromTemplate, messageArea, openDrafts,
+} from './draft-dialog.es6.js';
 
-const sameValue = (left, right) => (Array.isArray(left) && Array.isArray(right)
-  ? left.length === right.length && left.every((value, index) => value === right[index])
-  : left === right);
-
-/** Mount controls for discarding an owner's drafts at capacity. */
-function mountQuotaControls(form, configuration, section, onState) {
-  if (!section) return () => {};
-  const find = (selector) => section.querySelector(selector);
-  const select = find('[data-draft-quota-entries]');
-  const button = find('[data-draft-quota-discard]');
-  const details = find('[data-draft-quota-details]');
-  const unavailable = find('[data-draft-quota-unavailable]');
-  const success = find('[data-draft-quota-success]');
-  const stale = find('[data-draft-quota-stale]');
-  const transport = {
-    binding: configuration,
-    fetcher: (url, options) => globalThis.fetch(url, options),
-    csrfToken: () => Joomla.getOptions('csrf.token'),
-    timeout: 15000,
-    requests: new Set(),
-    destroyed: false,
-  };
-  const entries = new Map();
-  let busy = false;
-  let dates;
-  section.hidden = false;
-  success.hidden = true;
-  stale.hidden = true;
-  select.replaceChildren();
-  try {
-    dates = new Intl.DateTimeFormat(configuration.locale, {
-      dateStyle: 'medium', timeStyle: 'short', timeZone: configuration.timeZone,
-    });
-    if (!Array.isArray(configuration.quota) || typeof configuration.endpoint !== 'string') {
-      throw new Error('Missing private allocation metadata');
-    }
-    configuration.quota.forEach((entry) => {
-      if (!entry || typeof entry.draft_id !== 'string' || !/^[a-f0-9]{32}$/.test(entry.draft_id) || entries.has(entry.draft_id)
-        || typeof entry.context !== 'string' || entry.context.length > 255
-        || (entry.target_id !== null && (typeof entry.target_id !== 'string' || entry.target_id.length > 255))
-        || typeof entry.has_preserved_values !== 'boolean' || typeof entry.has_save_marker !== 'boolean'
-        || ['created_at', 'updated_at', 'expires_at'].some((key) => typeof entry[key] !== 'string'
-          || !Number.isFinite(Date.parse(entry[key])))) throw new Error('Invalid private allocation metadata');
-      entries.set(entry.draft_id, entry);
-      const option = form.ownerDocument.createElement('option');
-      option.value = entry.draft_id;
-      option.textContent = entry.context + ' / ' + (entry.target_id ?? section.dataset.newItem)
-        + ' / ' + dates.format(new Date(entry.updated_at));
-      select.append(option);
-    });
-  } catch (error) {
-    entries.clear();
-    select.replaceChildren();
-  }
-  unavailable.hidden = entries.size > 0;
-
-  const update = () => {
-    const entry = entries.get(select.value);
-    select.disabled = busy || !entries.size || transport.destroyed;
-    button.disabled = busy || !entry || transport.destroyed;
-    section.setAttribute('aria-busy', String(busy));
-    details.hidden = !entry;
-    if (!entry) return;
-    ['created', 'updated', 'expires'].forEach((key) => {
-      const time = find('[data-draft-quota-' + key + ']');
-      time.dateTime = entry[key + '_at'];
-      time.textContent = dates.format(new Date(entry[key + '_at']));
-    });
-    find('[data-draft-quota-values]').hidden = !entry.has_preserved_values;
-    find('[data-draft-quota-no-values]').hidden = entry.has_preserved_values;
-    find('[data-draft-quota-saved]').hidden = !entry.has_save_marker;
-  };
-  const selected = () => {
-    success.hidden = true;
-    stale.hidden = true;
-    onState({ state: 'unavailable', code: 'draft_limit_reached' });
-    update();
-  };
-  const remove = (id) => {
-    entries.delete(id);
-    Array.from(select.options).find((option) => option.value === id)?.remove();
-  };
-  const discard = async () => {
-    if (busy || transport.destroyed || !form.isConnected || !entries.has(select.value)) return;
-    const id = select.value;
-    busy = true;
-    success.hidden = true;
-    stale.hidden = true;
-    update();
-    try {
-      if (!await JoomlaDialog.confirm(button.dataset.confirmMessage, button.dataset.confirmTitle)
-        || transport.destroyed || !form.isConnected) return;
-      const result = await requestDraft('discard', { draft_id: id }, transport);
-      if (transport.destroyed || !form.isConnected) return;
-      if (result?.discarded !== true) {
-        throw Object.assign(new Error('Invalid discard acknowledgement'), { code: 'service_unavailable' });
-      }
-      remove(id);
-      success.hidden = false;
-      onState({ state: 'unavailable', code: 'draft_limit_reached' });
-    } catch (error) {
-      if (transport.destroyed || !form.isConnected) return;
-      if (error.code === 'draft_not_found') {
-        remove(id);
-        stale.hidden = false;
-        onState({ state: 'unavailable', code: 'draft_limit_reached' });
-      } else {
-        onState({ state: 'unavailable', code: error.code || 'service_unavailable' });
-      }
-    } finally {
-      busy = false;
-      if (!transport.destroyed && form.isConnected) update();
-    }
-  };
-  const dispose = () => {
-    if (transport.destroyed) return;
-    transport.destroyed = true;
-    busy = false;
-    transport.requests.forEach((controller) => controller.abort());
-    transport.requests.clear();
-    select.removeEventListener('change', selected);
-    button.removeEventListener('click', discard);
-    form.ownerDocument.defaultView.removeEventListener('pagehide', dispose);
-    onState({ state: 'unavailable', code: 'disposed_form' });
-    update();
-  };
-  select.addEventListener('change', selected);
-  button.addEventListener('click', discard);
-  form.ownerDocument.defaultView.addEventListener('pagehide', dispose);
-  update();
-  return dispose;
-}
+/** Session storage key of the draft that a page hands to the form it submits to. */
+const HANDOVER = 'plg_system_autosave.handover';
 
 /**
- * Native controls and explicit recovery UI. Only opaque creation references use history state.
+ * Hand a draft to the next form: the draft restored by the native reload task, or the draft of a form
+ * that is saved. When the save fails, Joomla shows the form again with its values, and that form continues the draft.
+ *
+ * @param {Object}  configuration  The form configuration.
+ * @param {string}  draftId        The draft.
+ * @param {boolean} restored       Whether the draft is restored, rather than saved.
+ */
+const handOver = (configuration, draftId, restored) => {
+  try {
+    globalThis.sessionStorage.setItem(HANDOVER, JSON.stringify({ context: configuration.context, draftId, restored }));
+  } catch (error) {
+    // Without session storage the draft stays available until it is saved, discarded or expires.
+  }
+};
+
+/**
+ * Take the draft that the previous page handed to this form, if any.
+ *
+ * @param {Object} configuration  The form configuration.
+ *
+ * @returns {Object|null} The draft ID and whether it was restored.
+ */
+const takeOver = (configuration) => {
+  try {
+    const value = JSON.parse(globalThis.sessionStorage.getItem(HANDOVER));
+    globalThis.sessionStorage.removeItem(HANDOVER);
+    return value?.context === configuration.context && typeof value.draftId === 'string' ? value : null;
+  } catch (error) {
+    return null;
+  }
+};
+
+/** Session storage key of the draft that the form of a new item keeps in this browser tab. */
+const KEPT = 'plg_system_autosave.creation';
+
+/**
+ * Remember the draft of a new item's form in this browser tab, once the form has kept values.
+ *
+ * @param {Object} configuration  The form configuration.
+ */
+const keep = (configuration) => {
+  try {
+    globalThis.sessionStorage.setItem(KEPT, JSON.stringify({ context: configuration.context, draftId: configuration.draftId }));
+  } catch (error) {
+    // Without session storage a reload starts the new item fresh.
+  }
+};
+
+/**
+ * Get the draft that the form of a new item kept in this browser tab, when the page is reloaded or restored.
+ * A new form that is opened starts fresh, so it offers no draft.
+ *
+ * @param {Object} configuration  The form configuration.
+ *
+ * @returns {string|null}
+ */
+const keptDraft = (configuration) => {
+  try {
+    const navigation = globalThis.performance.getEntriesByType('navigation')[0]?.type;
+    const value = JSON.parse(globalThis.sessionStorage.getItem(KEPT));
+    const kept = configuration.creating && ['reload', 'back_forward'].includes(navigation) && value?.context === configuration.context;
+    return kept && typeof value.draftId === 'string' ? value.draftId : null;
+  } catch (error) {
+    return null;
+  }
+};
+
+/**
+ * Autosave the whole edit form and offer its drafts for comparison, restore or discard.
+ *
+ * @param {HTMLFormElement} form           The edit form.
+ * @param {Object}          configuration  The form configuration.
+ * @param {Object}          editors        The Joomla editor API.
+ *
+ * @returns {Function} Stops autosaving the form.
  */
 export default function mountDraftForm(form, configuration, editors = JoomlaEditor) {
-  const ui = form.ownerDocument.getElementById(configuration.statusId) || form.querySelector('[data-draft-ui]');
+  const ui = form.ownerDocument.getElementById(configuration.statusId);
   if (!ui?.matches('[data-draft-ui]')) return () => {};
-  const nodes = (selector) => Array.from(new Set([
-    ...ui.querySelectorAll(selector), ...form.querySelectorAll(selector),
-  ]));
+  // The status is in the page toolbar, or with the controls on a page without the toolbar.
+  const bar = form.ownerDocument.getElementById(`${configuration.statusId}-status`);
+  const nodes = (selector) => Array.from(new Set([...ui.querySelectorAll(selector), ...(bar ? bar.querySelectorAll(selector) : [])]));
   const node = (selector) => nodes(selector)[0];
   const feedback = node('[data-draft-feedback]');
-  const updateFeedback = () => {
-    feedback.hidden = Array.from(feedback.children).every((element) => element.hidden);
-  };
-  const fields = {};
   const disposers = [];
-  let runtime;
   let destroyed = false;
-  let recovery = null;
-  let recoveryRevision = null;
-  let recoveredSnapshot = null;
-  let actionRevision = 0;
-  let creation = null;
-  let initialized = false;
+  let announced = null;
+  let kept = false;
 
-  const render = ({ state, code, lastPreserved }) => {
-    if (creation && ((state === 'preserving' && !creation.attempted())
-      || (lastPreserved && !creation.acknowledged()))) {
-      state = 'unavailable';
-      code = 'creation_recovery_unavailable';
+  const render = ({ state, code }) => {
+    if (state === 'preserved' && configuration.creating && !kept) {
+      kept = true;
+      keep(configuration);
     }
     nodes('[data-draft-error]').forEach((element) => {
       element.hidden = !element.dataset.draftError.split(' ').includes(code);
@@ -178,417 +115,307 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
     nodes('[data-draft-state]').forEach((element) => {
       element.hidden = element.dataset.draftState !== state;
     });
-    node('[data-draft-status]').setAttribute('aria-busy', String(['detecting', 'preserving'].includes(state)));
-    updateFeedback();
+    node('[data-draft-status]').setAttribute('aria-busy', String(['detecting', 'dirty', 'preserving'].includes(state)));
+    feedback.hidden = Array.from(feedback.children).every((element) => element.hidden);
     node('[data-draft-action="retry"]').hidden = state !== 'offline';
+    // Routine autosaves are silent; a state that needs attention is announced once.
+    const problem = ['offline', 'conflict', 'unavailable', 'discarded'].includes(state) && code !== 'disposed_form';
+    const announcer = node('[data-draft-announce]');
+    if (problem && announced !== state) {
+      announcer.textContent = nodes(`[data-draft-state="${state}"]`)[0]?.textContent.trim() || '';
+    } else if (!problem) {
+      announcer.textContent = '';
+    }
+    announced = problem ? state : null;
   };
 
   if (!configuration.available) {
     render({ state: 'unavailable', code: configuration.errorCode });
-    if (configuration.errorCode === 'draft_limit_reached') {
-      return mountQuotaControls(form, configuration, node('[data-draft-quota]'), render);
-    }
     return () => {};
   }
 
-  creation = creationRecovery(configuration);
-  if (creation === false) {
-    render({ state: 'unavailable', code: 'creation_recovery_unavailable' });
-    return () => {};
-  }
-
-  const coverage = () => {
-    const available = Object.entries(fields).filter(([, record]) => record.available);
-    const labels = available.map(([, record]) => record.descriptor.label).join(', ');
-    const description = node('[data-draft-scope]');
-    description.textContent = description.dataset.description + (labels ? ' ' + labels + '.' : '');
-    node('[data-draft-status]').title = description.textContent;
-    // The declared selected-field scope is explained in help/recovery; warn only about missing controls.
-    node('[data-draft-partial]').hidden = available.length === Object.keys(configuration.fields).length
-      && !configuration.unsupported?.length && !configuration.excluded?.length;
-    updateFeedback();
-  };
-
-  const editable = (element) => element && form.contains(element) && !element.disabled
-    && !element.readOnly && element.type !== 'password' && element.type !== 'file';
-
-  const currentElement = (descriptor) => {
-    const matches = Array.from(form.querySelectorAll('[id]')).filter((element) => element.id === descriptor.id);
-    return matches.length === 1 ? matches[0] : null;
-  };
-
-  const admittedControl = (element, descriptor) => {
-    if (!form.isConnected || !editable(element) || currentElement(descriptor) !== element) return false;
-    if (descriptor.control === 'checkboxes' || descriptor.control === 'radio') {
-      if (element.tagName !== 'FIELDSET') return false;
-      const type = descriptor.control === 'radio' ? 'radio' : 'checkbox';
-      const members = Array.from(element.querySelectorAll('input[type="' + type + '"]'));
-      return members.length > 0 && members.every((input) => input.name === descriptor.name && input.form === form)
-        && availableControl(element, descriptor);
-    }
-    if (element.form !== form || element.name !== descriptor.name) return false;
-    if (descriptor.control === 'editor') return element.tagName === 'TEXTAREA';
-    return availableControl(element, descriptor);
-  };
-
-  const currentRecord = (record) => {
-    try {
-      return admittedControl(record.element, record.descriptor)
-        && (record.descriptor.control !== 'editor'
-          || (editors.get(record.descriptor.id) === record.editor && record.editor?.getElement() === record.element));
-    } catch (error) {
-      return false;
-    }
-  };
-
-  // Compare only the signalled field; full snapshots remain in the serialized writer.
-  const changedRecord = (record) => {
-    if (!record.available) return;
-    try {
-      if (!currentRecord(record)) throw new Error('The protected control changed ownership');
-      const value = record.descriptor.control === 'editor'
-        ? record.editor.getValue()
-        : readControl(record.element, record.descriptor);
-      if (typeof value !== 'string' && !Array.isArray(value)) throw new Error('Unsupported native value');
-      if (sameValue(value, record.value)) return;
-      record.value = Array.isArray(value) ? [...value] : value;
-      runtime.changed();
-    } catch (error) {
-      runtime.blocked = true;
-      runtime.stopTimers();
-      runtime.status('unavailable', 'unsupported_controls');
-    }
-  };
-
-  const release = (dispose) => {
-    try {
-      dispose?.();
-    } catch (error) {
-      if (typeof globalThis.reportError === 'function') {
-        globalThis.reportError(error);
-      } else {
-        queueMicrotask(() => { throw error; });
-      }
-    }
-  };
-
-  const observeEditor = (record) => {
-    const element = currentElement(record.descriptor);
-    const editor = editors.get(record.descriptor.id);
-    let eligible = false;
-    try {
-      eligible = form.isConnected && editable(element) && element.tagName === 'TEXTAREA'
-        && element.form === form && element.name === record.descriptor.name
-        && typeof editors.subscribeLifecycle === 'function' && editor
-        && typeof editor.getValue === 'function' && typeof editor.setValue === 'function'
-        && typeof editor.subscribeChange === 'function' && typeof editor.getElement === 'function'
-        && editor.getElement() === element;
-    } catch (error) {
-      // A provider unable to establish ownership cannot protect this control.
-      eligible = false;
-    }
-    if (eligible && record.available && record.element === element && record.editor === editor && record.dispose) return;
-    const dispose = record.dispose;
-    record.dispose = null;
-    release(dispose);
-    record.element = element;
-    record.editor = editor;
-    record.available = false;
-    if (eligible) {
-      try {
-        const value = editor.getValue();
-        if (typeof value !== 'string') throw new Error('Unsupported editor value');
-        const disposer = editor.subscribeChange(() => {
-          if (record.available && record.element === element && record.editor === editor
-            && editors.get(record.descriptor.id) === editor && editable(element)) changedRecord(record);
-        });
-        if (typeof disposer === 'function') {
-          record.dispose = disposer;
-          record.available = true;
-          // First initialization uses the native serialization, never a replacement's value.
-          if (!record.observed && !record.beforeEditorDirty && element === record.initialElement) {
-            record.initialValue = value;
-            record.value = value;
-          }
-          record.observed = true;
-        }
-      } catch (error) {
-        record.available = false;
-      }
-    }
-    coverage();
-    if (record.observed && !record.available && runtime && !runtime.failed) {
-      runtime.blocked = true;
-      runtime.stopTimers();
-      runtime.status('unavailable', 'unsupported_controls');
-    } else if (record.available && initialized) {
-      runtime.resumeControls();
-      changedRecord(record);
-      runtime.schedule();
-    }
-  };
-
-  const capture = () => {
-    const payload = {};
-    Object.entries(fields).forEach(([key, record]) => {
-      if ((record.available || record.observed) && (!record.available || !currentRecord(record))) {
-        throw new Error('A previously protected control is unavailable');
-      }
-      if (record.available) {
-        if (record.descriptor.control === 'editor') payload[key] = record.editor.getValue();
-        else payload[key] = readControl(record.element, record.descriptor);
-        if (typeof payload[key] !== 'string' && !Array.isArray(payload[key])) throw new Error('Unsupported native value');
-      }
-    });
-    if (Object.keys(payload).length === 0) throw new Error('No observable protected controls');
-    return payload;
-  };
-
-  runtime = new DraftRuntime({
-    binding: { ...configuration, creationSources: creation?.sources },
-    capture,
-    baseline: () => Object.fromEntries(Object.entries(fields).filter(([, record]) => record.available)
-      .map(([key, record]) => [key, record.initialValue])),
-    onState: render,
-  });
-  Object.entries(configuration.fields).forEach(([key, descriptor]) => {
-    const element = currentElement(descriptor);
-    const eligible = admittedControl(element, descriptor);
-    const initialValue = eligible ? readControl(element, descriptor) : undefined;
-    fields[key] = {
-      descriptor,
-      element,
-      initialElement: element,
-      initialValue,
-      value: Array.isArray(initialValue) ? [...initialValue] : initialValue,
-      available: eligible,
-      observed: descriptor.control !== 'editor' && eligible,
-    };
-    if (descriptor.control === 'editor') {
-      observeEditor(fields[key]);
-    }
-  });
-  initialized = true;
-  runtime.initialProjection = Object.fromEntries(Object.entries(fields).filter(([, record]) => record.available)
-    .map(([key, record]) => [key, record.initialValue]));
-  coverage();
-  if (!Object.values(fields).some((record) => record.available)) {
-    runtime.blocked = true;
-    runtime.status('unavailable', 'unsupported_controls');
-  }
   const listen = (target, event, callback, options) => {
     target.addEventListener(event, callback, options);
     disposers.push(() => target.removeEventListener(event, callback, options));
   };
-  const changedControl = (event) => {
-    Object.values(fields).forEach((record) => {
-      if (!(record.element === event.target || record.element?.contains(event.target))) return;
-      if (record.descriptor.control === 'editor' && !record.observed) {
-        // Keep edits made before the asynchronous native editor becomes available.
-        if (event.type === 'input' && editable(record.element)) {
-          record.beforeEditorDirty = !sameValue(readControl(record.element, record.descriptor), record.initialValue);
-        }
-        return;
-      }
-      changedRecord(record);
-    });
-  };
-  listen(form, 'input', changedControl);
-  listen(form, 'change', changedControl);
-  if (typeof editors.subscribeLifecycle === 'function') disposers.push(editors.subscribeLifecycle((detail) => {
-    Object.values(fields).filter((record) => record.descriptor.control === 'editor'
-      && record.descriptor.id === detail.id).forEach(observeEditor);
-  }));
+
+  // The form shows the values of a draft that the previous page handed to it: a restored draft, which the native
+  // reload task shows, or the draft of a save that failed. The handed draft is discarded once this form keeps the values.
+  const handed = takeOver(configuration);
+  const source = configuration.unsaved ? handed?.draftId ?? null : null;
+  const read = () => capture(form, editors);
+  // The form as rendered. A form that shows session data, after a failed save or a restore, is already unsaved.
+  let initial = read();
+  let last = JSON.stringify(initial);
+  const runtime = new DraftRuntime({
+    binding: { ...configuration, keptDraft: keptDraft(configuration) },
+    capture: read,
+    baseline: () => (configuration.unsaved ? null : initial),
+    onState: render,
+  });
 
   /**
-   * Joomla.submitform produces a native submit event. Optional metadata never prevents it.
+   * Editors rewrite their content when they start. Until the user works in an editor,
+   * a difference only in editor content is the editor starting, not unsaved work.
    */
-  listen(form, 'submit', (event) => {
-    form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
-    const task = form.elements.namedItem('task')?.value;
-    if (event.defaultPrevented || !configuration.saveTasks?.includes(task)) return;
-    let metadataReady = false;
+  const editorNames = () => new Set(Object.values(editors?.instances || {})
+    .map((editor) => form.ownerDocument.getElementById(editor.getId()))
+    .filter((element) => element?.form === form && element.name)
+    .map((element) => element.name));
+  const withoutEditors = (pairs, names) => JSON.stringify(pairs.filter(([name]) => !names.has(name)));
+  const check = () => {
+    if (destroyed) return;
+    let values;
     try {
-      const submitted = runtime.submitted();
-      if (submitted === null) return;
-      const metadata = { draft_id: configuration.draftId, revision: String(submitted), ...recoveredSnapshot };
-      Object.entries(metadata).forEach(([key, value]) => {
-        const hidden = form.ownerDocument.createElement('input');
-        hidden.type = 'hidden';
-        hidden.name = 'autosave[' + key + ']';
-        hidden.value = value;
-        hidden.setAttribute('data-draft-metadata', '');
-        form.appendChild(hidden);
-      });
-      metadataReady = true;
+      values = read();
     } catch (error) {
-      // Ordinary submission remains available even with unsupported or unavailable autosave.
-      form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
-      runtime.cancelledSubmission();
+      runtime.blocked = true;
+      runtime.stopTimers();
+      runtime.status('unavailable', 'unsupported_controls');
+      return;
     }
-    // A task runs after all native submit listeners, including listeners added by extensions.
+    const key = JSON.stringify(values);
+    if (key === last) return;
+    const names = editorNames();
+    if (!configuration.unsaved && !runtime.lastPreserved && !editors?.getActive?.()
+      && withoutEditors(values, names) === withoutEditors(initial, names)) {
+      initial = values;
+      last = key;
+      return;
+    }
+    last = key;
+    runtime.changed();
+  };
+  disposers.push(watch(form, check));
+
+  // Joomla.submitform produces a native submit event. The save closes this draft, which the request names.
+  const removeMetadata = () => form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
+  listen(form, 'submit', (event) => {
+    removeMetadata();
+    if (event.defaultPrevented || !configuration.saveTasks.includes(form.elements.namedItem('task')?.value)) return;
+    const hidden = form.ownerDocument.createElement('input');
+    hidden.type = 'hidden';
+    hidden.name = 'autosave[draft_id]';
+    hidden.value = configuration.draftId;
+    hidden.setAttribute('data-draft-metadata', '');
+    form.append(hidden);
+    handOver(configuration, configuration.draftId, false);
+    runtime.submit(true);
+    // A submission that a later listener cancels keeps the form open, so autosave continues.
     setTimeout(() => {
-      if (destroyed || (!event.defaultPrevented && metadataReady)) return;
-      form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
-      runtime.cancelledSubmission();
+      if (!destroyed && event.defaultPrevented) {
+        removeMetadata();
+        takeOver(configuration);
+        runtime.submit(false);
+      }
     }, 0);
   }, true);
 
-  const select = node('[data-draft-candidates]');
-  const restoreButton = node('[data-draft-action="restore"]');
-  const showRecovery = (value) => {
-    const section = node('[data-draft-recovery]');
-    const focused = section.contains(form.ownerDocument.activeElement);
-    section.hidden = !value;
-    if (!value && focused) node('[data-draft-status]').focus();
+  // The drafts of this item from other tabs or visits, newest first.
+  let candidates = [];
+  let alert = null;
+  // The alert offers drafts when an item is opened. A form that already shows unsaved values from the
+  // session, after a restore, a failed save or a reload of such a page, is that work, so it offers none.
+  let dismissed = configuration.unsaved === true;
+  let dialog = null;
+  // The actions of the alert buttons, keyed by data-draft-action.
+  const alertActions = {};
+
+  const removeAlert = () => {
+    const current = alert;
+    alert = null;
+    if (current?.isConnected) current.close();
   };
-  const resetReview = () => {
-    actionRevision += 1;
-    recovery = null;
-    restoreButton.disabled = true;
-    node('[data-draft-comparison]').replaceChildren();
-    node('[data-draft-comparison-container]').hidden = true;
+
+  const readDraft = async (sourceId) => {
+    const result = await runtime.read(sourceId);
+    return destroyed ? null : result;
   };
-  listen(select, 'change', resetReview);
+
+  // Restoring asks first only when it replaces edits in this form or newer saved values of the item.
+  const restore = async (sourceId) => {
+    const result = await readDraft(sourceId);
+    if (!result) return;
+    // The writer counts changes after editors have started, so an untouched form is not an edited one.
+    const edited = configuration.unsaved || runtime.revision > 0;
+    if ((result.conflict || edited) && !(await JoomlaDialog.confirm(
+      Joomla.Text._(result.conflict ? 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT' : 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM'),
+      Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_TITLE'),
+    ))) return;
+    if (destroyed) return;
+    handOver(configuration, sourceId, true);
+    restoreDraft(form, configuration.reloadTask, result.payload);
+  };
+
+  const compare = async (sourceId) => {
+    const result = await readDraft(sourceId);
+    return result ? compareDraft(form, read(), result.payload) : null;
+  };
+
+  /**
+   * Show the drafts of this item in the system message area. Closing the alert hides it for this page view;
+   * the drafts are kept until they are restored, discarded or expire.
+   */
+  const showAlert = () => {
+    if (!candidates.length) {
+      removeAlert();
+      return;
+    }
+    if (dismissed) return;
+    if (!alert) {
+      const element = fromTemplate(ui, 'alert');
+      element.addEventListener('joomla.alert.close', () => {
+        if (alert === element) {
+          dismissed = true;
+          alert = null;
+        }
+      });
+      element.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-draft-action]');
+        if (button && !button.disabled && !destroyed) alertActions[button.dataset.draftAction]?.(button);
+      });
+      alert = element;
+      messageArea(ui).append(element);
+    }
+    const [latest] = candidates;
+    const type = latest.conflict ? 'warning' : 'info';
+    const messages = new Set([candidates.length > 1 ? 'several' : 'one']);
+    if (latest.conflict) messages.add('conflict');
+    // The type icon and its hidden name, as Joomla.renderMessages shows them.
+    const name = alert.querySelector('[data-draft-alert-type]');
+    alert.setAttribute('type', type);
+    alert.querySelector('[data-draft-alert-icon]').className = type;
+    name.textContent = name.dataset[type];
+    alert.querySelectorAll('[data-draft-alert-message]').forEach((element) => {
+      element.hidden = !messages.has(element.dataset.draftAlertMessage);
+    });
+    alert.querySelectorAll('[data-draft-latest]').forEach((time) => {
+      time.dateTime = latest.updated_at;
+      time.textContent = latest.updated_label;
+    });
+  };
 
   const refresh = async () => {
-    const token = actionRevision;
     const result = await runtime.candidates();
-    if (destroyed || token !== actionRevision) return;
-    select.replaceChildren();
-    result.candidates.forEach((candidate) => {
-      const option = form.ownerDocument.createElement('option');
-      option.value = candidate.draft_id;
-      option.textContent = new Intl.DateTimeFormat(configuration.locale, {
-        dateStyle: 'medium', timeStyle: 'short', timeZone: configuration.timeZone,
-      }).format(new Date(candidate.updated_at));
-      select.appendChild(option);
-    });
-    resetReview();
-    showRecovery(select.options.length > 0);
+    if (destroyed) return;
+    candidates = result.candidates.filter((candidate) => candidate.draft_id !== source);
+    showAlert();
   };
 
-  const confirm = (button) => JoomlaDialog.confirm(button.dataset.confirmMessage, button.dataset.confirmTitle);
+  alertActions.review = () => {
+    if (dialog || !candidates.length) return;
+    dialog = openDrafts({
+      ui,
+      entries: candidates.map((candidate) => ({
+        id: candidate.draft_id,
+        updated: candidate.updated_at,
+        updatedLabel: candidate.updated_label,
+        expires: candidate.expires_at,
+        expiresLabel: candidate.expires_label,
+      })),
+      actions: { compare, restore, discard: (id) => runtime.discard(id) },
+      onChange: (remaining) => {
+        candidates = candidates.filter((candidate) => remaining.some((entry) => entry.id === candidate.draft_id));
+        showAlert();
+      },
+      onClose: () => { dialog = null; },
+    });
+  };
 
-  const onAction = async (event) => {
-    const button = event.target.closest('[data-draft-action]');
-    if (!button || button.disabled) return;
-    const action = button.dataset.draftAction;
-    const sourceId = select.value;
-    const token = ++actionRevision;
+  alertActions['discard-all'] = async (button) => {
     button.disabled = true;
     try {
-      if (action === 'retry') {
-        if (runtime.failed || runtime.pending) await runtime.retry();
-        else await refresh();
-      } else if (action === 'keep') {
-        showRecovery(false);
-        resetReview();
-      } else if (action === 'review') {
-        button.disabled = true;
-        const result = await runtime.read(sourceId);
-        if (destroyed || token !== actionRevision || sourceId !== select.value) return;
-        recovery = result;
-        recoveryRevision = runtime.revision;
-        node('[data-draft-conflict]').hidden = !result.conflict;
-        node('[data-draft-creation]').hidden = !result.uncertain_creation;
-        const comparison = node('[data-draft-comparison]');
-        comparison.replaceChildren();
-        Object.entries(result.payload).forEach(([key, value]) => {
-          const row = form.ownerDocument.createElement('tr');
-          const label = form.ownerDocument.createElement('th');
-          label.scope = 'row';
-          label.textContent = fields[key]?.descriptor.label || key;
-          row.appendChild(label);
-          [result.canonical[key] || '', value].forEach((text) => {
-            const cell = form.ownerDocument.createElement('td');
-            const content = form.ownerDocument.createElement('pre');
-            content.className = 'mb-0 text-wrap text-break';
-            content.textContent = fields[key]?.descriptor.control === 'checkbox'
-              ? Joomla.Text._(text === '1' ? 'JYES' : 'JNO')
-              : (Array.isArray(text) ? text.join(', ') : text);
-            cell.appendChild(content);
-            row.appendChild(cell);
-          });
-          comparison.appendChild(row);
-        });
-        node('[data-draft-comparison-container]').hidden = false;
-        restoreButton.disabled = false;
-      } else if (action === 'restore' && recovery) {
-        if (runtime.revision !== recoveryRevision && !(await confirm(button))) return;
-        if (destroyed || token !== actionRevision || sourceId !== select.value) return;
-        const omitted = [...recovery.omitted];
-        Object.entries(recovery.payload).forEach(([key, value]) => {
-          const record = fields[key];
-          if (!record?.available || !currentRecord(record)) {
-            omitted.push(key);
-            return;
-          }
-          try {
-            if (record.descriptor.control === 'editor') record.editor.setValue(value);
-            else restoreControl(record.element, record.descriptor, value);
-            record.element.dispatchEvent(new Event('change', { bubbles: true }));
-          } catch (error) {
-            omitted.push(key);
-          }
-        });
-        recoveredSnapshot = omitted.length === 0 && Number.isSafeInteger(recovery.source_revision) && recovery.source_revision > 0
-          ? { source_id: sourceId, source_revision: String(recovery.source_revision) }
-          : null;
-        node('[data-draft-partial-recovery]').hidden = omitted.length === 0;
-        updateFeedback();
-        runtime.changed();
-        await runtime.flush();
-        // Keep the source until native success or explicit discard; partial recovery never retires it.
-        if (!destroyed && token === actionRevision) {
-          showRecovery(false);
-          resetReview();
-        }
-      } else if (action === 'discard') {
-        if (!(await confirm(button)) || destroyed || token !== actionRevision
-          || sourceId !== select.value) return;
-        await runtime.discard(sourceId);
-        if (recoveredSnapshot?.source_id === sourceId) recoveredSnapshot = null;
-        if (!destroyed && token === actionRevision) await refresh();
-      }
+      if (!(await JoomlaDialog.confirm(
+        Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_ALL'),
+        Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_TITLE'),
+      )) || destroyed) return;
+      const ids = candidates.map((candidate) => candidate.draft_id);
+      await ids.reduce((previous, id) => previous.then(() => runtime.discard(id)), Promise.resolve());
+      if (destroyed) return;
+      candidates = [];
+      removeAlert();
+      Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARDED')] }, undefined, true);
     } catch (error) {
-      // Retry/detection already owns its status, including another interrupted request.
-      if (action !== 'retry' && !destroyed && token === actionRevision && error.name !== 'AbortError') {
-        runtime.status(error.code === 'base_revision_conflict' ? 'conflict' : 'unavailable', error.code);
-      }
+      if (destroyed || error.name === 'AbortError') return;
+      Joomla.renderMessages({ error: [errorMessage(ui, error.code)] }, undefined, true);
+      // Show the drafts that are left.
+      refresh().catch(() => {});
     } finally {
-      if (!destroyed) button.disabled = action === 'restore' && recovery === null;
+      button.disabled = false;
     }
   };
-  listen(form, 'click', onAction);
-  if (!form.contains(ui)) listen(ui, 'click', onAction);
 
-  refresh().catch(() => {
-    // Detection owns its status; a late failure must not overwrite acknowledged preservation.
-  });
+  const onRetry = async (event) => {
+    const button = event.target.closest('[data-draft-action="retry"]');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (runtime.failed || runtime.pending) await runtime.retry();
+      else await refresh();
+    } catch (error) {
+      // Retry and detection show their own status.
+    } finally {
+      if (!destroyed) button.disabled = false;
+    }
+  };
+  listen(ui, 'click', onRetry);
+  if (bar && !ui.contains(bar)) listen(bar, 'click', onRetry);
+
+  if (configuration.unsaved) {
+    runtime.changed();
+  }
+
+  if (source) {
+    // Confirm the restore as Joomla confirms a restored version. A failed save shows its own message.
+    if (handed.restored) {
+      Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
+    }
+    // Discard the restored draft only after its values are preserved in this form's draft.
+    runtime.flush()
+      .then((preserved) => (preserved ? runtime.discard(source) : null))
+      .then(() => (destroyed ? null : refresh()))
+      .catch(() => {
+        // The status shows a failed preservation; the restored draft stays available.
+      });
+  } else {
+    refresh().catch(() => {
+      // Detection owns its status.
+    });
+  }
+
   const dispose = () => {
     if (destroyed) return;
-    render({ state: 'unavailable', code: 'disposed_form', lastPreserved: runtime.lastPreserved });
-    form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
+    render({ state: 'unavailable', code: 'disposed_form' });
+    removeMetadata();
     nodes('[data-draft-action]').forEach((button) => { button.disabled = true; });
     destroyed = true;
-    actionRevision += 1;
+    if (dialog) dialog.close();
+    removeAlert();
     runtime.destroy();
-    Object.values(fields).forEach((record) => {
-      const dispose = record.dispose;
-      record.dispose = null;
-      release(dispose);
-    });
-    disposers.forEach(release);
+    disposers.forEach((stop) => stop());
   };
+
   listen(globalThis.window, 'pagehide', (event) => {
     if (event.persisted) {
       // A cached document has an old writer and possibly expired access. Obtain a fresh native form.
-      globalThis.window.addEventListener('pageshow', (restored) => {
-        if (restored.persisted) globalThis.window.location.reload();
+      globalThis.window.addEventListener('pageshow', (restoredPage) => {
+        if (restoredPage.persisted) globalThis.window.location.reload();
       }, { once: true });
     }
     dispose();
   });
+
   return dispose;
 }
+
+/**
+ * Mount autosave on the edit form of the page. Every core edit layout names its form adminForm.
+ */
+const start = () => {
+  const configuration = Joomla.getOptions('plg_system_autosave');
+  const form = configuration ? document.querySelector(`form[name="${configuration.formId}"]`) : null;
+  if (form) mountDraftForm(form, configuration);
+};
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+else start();

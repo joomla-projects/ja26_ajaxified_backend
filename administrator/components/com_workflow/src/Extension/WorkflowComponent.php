@@ -11,7 +11,6 @@
 namespace Joomla\Component\Workflow\Administrator\Extension;
 
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Extension\MVCComponent;
 
 // phpcs:disable PSR1.Files.SideEffects
@@ -20,10 +19,19 @@ use Joomla\CMS\Extension\MVCComponent;
 
 final class WorkflowComponent extends MVCComponent implements AutosaveServiceInterface
 {
-    use AutosaveServiceTrait;
-
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_workflow.workflow' => true, 'com_workflow.stage' => true, 'com_workflow.transition' => true];
+        return [
+            'com_workflow.workflow'   => ['scope' => ['extension']],
+            'com_workflow.stage'      => ['scope' => ['workflow_id', 'extension'], 'form' => 'com_workflow.state'],
+            'com_workflow.transition' => ['scope' => ['workflow_id', 'extension']],
+        ];
     }
 }

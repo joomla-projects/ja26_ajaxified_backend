@@ -11,7 +11,6 @@
 namespace Joomla\Component\Guidedtours\Administrator\Extension;
 
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Extension\BootableExtensionInterface;
 use Joomla\CMS\Extension\MVCComponent;
 use Joomla\CMS\HTML\HTMLRegistryAwareTrait;
@@ -28,19 +27,21 @@ use Psr\Container\ContainerInterface;
  */
 class GuidedtoursComponent extends MVCComponent implements BootableExtensionInterface, AutosaveServiceInterface
 {
-    use AutosaveServiceTrait;
     use HTMLRegistryAwareTrait;
 
     /**
-     * Returns valid exact contexts for Autosave.
+     * Returns the contexts whose edit forms keep drafts.
      *
-     * @return  array<string, mixed>
+     * @return  array
      *
      * @since   __DEPLOY_VERSION__
      */
     public function getAutosaveContexts(): array
     {
-        return ['com_guidedtours.tour' => true, 'com_guidedtours.step' => true];
+        return [
+            'com_guidedtours.tour' => [],
+            'com_guidedtours.step' => ['scope' => ['tour_id']],
+        ];
     }
 
     /**

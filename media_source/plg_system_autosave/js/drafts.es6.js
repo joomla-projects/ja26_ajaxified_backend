@@ -4,113 +4,24 @@
  */
 
 /**
- * Keep only opaque creation references in this history entry, never draft content.
- * A fresh navigation starts clean; reload/back navigation resumes this entry's work.
+ * Compare two lists of form values.
+ *
+ * @param {Array<Array<string>>} left   The first values.
+ * @param {Array<Array<string>>} right  The second values.
+ *
+ * @returns {boolean}
  */
-export function creationRecovery(binding, history = globalThis.history,
-  navigation = globalThis.performance?.getEntriesByType?.('navigation')[0]?.type) {
-  if (!binding.creating) return null;
-  const validId = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
-  const stateObject = (state) => state === null || (typeof state === 'object'
-    && !Array.isArray(state) && Object.getPrototypeOf(state) === Object.prototype);
-  try {
-    if (!history || !stateObject(history.state) || !validId(binding.draftId)
-      || typeof binding.context !== 'string' || !['navigate', 'reload', 'back_forward', 'prerender'].includes(navigation)) return false;
-    const previous = history.state?.joomlaAutosaveCreation;
-    const resume = ['reload', 'back_forward'].includes(navigation) && previous?.context === binding.context;
-    let record = {
-      context: binding.context,
-      draftId: resume && validId(previous.draftId) ? previous.draftId : null,
-      acknowledgedId: resume && validId(previous.acknowledgedId) ? previous.acknowledgedId : null,
-    };
-    const sources = {
-      ...(record.draftId ? { creation_id: record.draftId } : {}),
-      ...(record.acknowledgedId ? { acknowledged_id: record.acknowledgedId } : {}),
-    };
-    if (!resume && previous) {
-      const next = { ...history.state };
-      delete next.joomlaAutosaveCreation;
-      history.replaceState(next, '');
-    }
-    const remember = (acknowledged) => {
-      try {
-        if (!stateObject(history.state)) return false;
-        const next = { ...record, draftId: binding.draftId,
-          acknowledgedId: acknowledged ? binding.draftId : record.acknowledgedId };
-        const saved = history.state?.joomlaAutosaveCreation;
-        if (saved?.context !== next.context || saved.draftId !== next.draftId
-          || saved.acknowledgedId !== next.acknowledgedId) {
-          history.replaceState({ ...history.state, joomlaAutosaveCreation: next }, '');
-        }
-        record = next;
-        return true;
-      } catch (error) {
-        return false;
-      }
-    };
-    return { sources, attempted: () => remember(false), acknowledged: () => remember(true) };
-  } catch (error) {
-    return false;
-  }
-}
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-const sameProjection = (left, right) => Object.keys(left).length === Object.keys(right).length
-  && Object.entries(left).every(([key, value]) => Object.hasOwn(right, key)
-    && (Array.isArray(value) && Array.isArray(right[key])
-      ? value.length === right[key].length && value.every((selected, index) => selected === right[key][index])
-      : right[key] === value));
-
-/** Shared private-store transport, also usable before a writer can be allocated. */
-export async function requestDraft(operation, data, transport) {
-  if (transport.destroyed) throw new DOMException('Disposed form', 'AbortError');
-  const controller = new AbortController();
-  transport.requests.add(controller);
-  let timer;
-  const deadline = new Promise((resolve, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(Object.assign(new Error('Draft response timeout'), { code: 'transport_failure' }));
-    }, transport.timeout);
-  });
-  try {
-    const response = await Promise.race([
-      (async () => {
-        const url = new URL(transport.binding.endpoint, globalThis.location?.href);
-        url.searchParams.set('task', 'draft.' + operation);
-        const result = await transport.fetcher(url.toString(), {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': transport.csrfToken() },
-          body: JSON.stringify(data),
-          signal: controller.signal,
-        });
-        const body = await result.json();
-        if (!result.ok || body.success !== true) {
-          throw Object.assign(new Error('Draft request failed'), {
-            code: body.data?.code || (result.status === 401 ? 'authentication_required' : 'service_unavailable'),
-          });
-        }
-        return body.data;
-      })(),
-      deadline,
-    ]);
-    if (transport.destroyed) throw new DOMException('Disposed form', 'AbortError');
-    return response;
-  } catch (error) {
-    if (!error.code && error.name !== 'AbortError') error.code = 'transport_failure';
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    transport.requests.delete(controller);
-  }
-}
+/** The errors after which the same values can be sent again. */
+const RETRYABLE = ['transport_failure', 'service_unavailable', 'internal_error'];
 
 /**
- * Serialize draft requests for one edit form.
+ * Send the draft requests of one edit form, one autosave at a time.
  */
 export default class DraftRuntime {
   constructor({
-    binding, capture, baseline = null, onState = () => {}, fetcher = (url, options) => globalThis.fetch(url, options),
+    binding, capture, baseline = () => null, onState = () => {}, fetcher = (url, options) => globalThis.fetch(url, options),
     csrfToken = () => Joomla.getOptions('csrf.token'), debounce = 600, timeout = 15000, interval = binding.interval ?? 30000,
   }) {
     this.binding = binding;
@@ -120,27 +31,25 @@ export default class DraftRuntime {
     this.fetcher = fetcher;
     this.csrfToken = csrfToken;
     this.debounce = debounce;
+    this.timeout = timeout;
     this.interval = interval;
+    this.timer = null;
     this.deadlineTimer = null;
     this.dirtySince = null;
     this.acknowledged = null;
-    this.initialProjection = null;
+    this.lastPreserved = null;
     this.retired = false;
     this.submitting = false;
-    this.timeout = timeout;
     this.revision = 0;
     this.pending = false;
     this.failed = null;
     this.inFlight = null;
-    this.timer = null;
     this.requests = new Set();
     this.destroyed = false;
     this.epoch = 0;
     this.blocked = false;
-    this.lastPreserved = null;
-    this.submission = null;
-    this.lastAttempt = null;
     this.state = 'clean';
+    this.code = null;
   }
 
   status(state, code = null) {
@@ -168,8 +77,7 @@ export default class DraftRuntime {
   }
 
   schedule() {
-    if (this.destroyed || this.retired || this.submitting
-      || this.blocked || this.inFlight || !this.pending) return;
+    if (this.destroyed || this.retired || this.submitting || this.blocked || this.inFlight || !this.pending) return;
     const due = () => { this.stopTimers(); this.flush(); };
     clearTimeout(this.timer);
     this.timer = setTimeout(due, this.debounce);
@@ -179,41 +87,58 @@ export default class DraftRuntime {
   }
 
   /**
-   * Freeze a submitted sequence without waiting for storage or preventing native submission.
+   * Pause autosaving while the form is saved. The save closes this draft, so no later autosave is needed.
+   *
+   * @param {boolean} submitting  Whether the form is being saved, or false when the submission was cancelled.
    */
-  submitted() {
-    if (this.destroyed) return null;
-    let payload;
+  submit(submitting) {
+    if (this.destroyed) return;
+    this.submitting = submitting;
+    if (submitting) this.stopTimers();
+    else this.schedule();
+  }
+
+  /**
+   * Send one request to the draft endpoint.
+   *
+   * @param {string} operation  The operation, e.g. preserve.
+   * @param {Object} data       The request.
+   *
+   * @returns {Promise<Object>} The data of the answer.
+   */
+  async request(operation, data) {
+    if (this.destroyed) throw new DOMException('Disposed form', 'AbortError');
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.timeout);
+    this.requests.add(controller);
     try {
-      payload = this.capture();
+      const url = new URL(this.binding.endpoint, globalThis.location.href);
+      url.searchParams.set('task', `draft.${operation}`);
+      const response = await this.fetcher(url.toString(), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken() },
+        body: JSON.stringify(data),
+        signal: controller.signal,
+      });
+      const body = await response.json();
+      if (!response.ok || body.success !== true) {
+        throw Object.assign(new Error('Draft request failed'), { code: body.data?.code || 'service_unavailable' });
+      }
+      if (this.destroyed) throw new DOMException('Disposed form', 'AbortError');
+      return body.data;
     } catch (error) {
-      this.blocked = true;
-      this.status('unavailable', 'unsupported_controls');
-      return null;
+      if (timedOut) throw Object.assign(new Error('Draft response timeout'), { code: 'transport_failure' });
+      if (!error.code && error.name !== 'AbortError') error.code = 'transport_failure';
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.requests.delete(controller);
     }
-    this.revision += 1;
-    this.pending = true;
-    const revision = this.revision;
-    this.submission = { client_revision: revision, payload };
-    this.flush(false, payload);
-    this.submitting = true;
-    this.stopTimers();
-    return revision;
   }
 
-  /** Resume the ordinary writer when native submission keeps the form open. */
-  cancelledSubmission() {
-    if (this.destroyed || !this.submitting) return;
-    this.submitting = false;
-    this.submission = null;
-    this.schedule();
-  }
-
-  request(operation, data) {
-    return requestDraft(operation, data, this);
-  }
-
-  flush(retry = false, captured) {
+  flush(retry = false) {
     if (this.destroyed || this.retired || this.inFlight || (this.blocked && !retry) || (!this.pending && !this.failed)) {
       return this.inFlight || Promise.resolve(false);
     }
@@ -222,80 +147,46 @@ export default class DraftRuntime {
     try {
       snapshot = retry && this.failed
         ? this.failed
-        : {
-            draft_id: this.binding.draftId,
-            schema_version: this.binding.version,
-            client_revision: this.revision,
-            payload: captured === undefined ? this.capture() : captured,
-          };
-      if (snapshot.client_revision === this.revision) { this.pending = false; this.dirtySince = null; }
+        : { draft_id: this.binding.draftId, client_revision: this.revision, payload: this.capture() };
     } catch (error) {
       this.blocked = true;
       this.status('unavailable', 'unsupported_controls');
       return Promise.resolve(false);
     }
-    if (!retry && this.acknowledged && sameProjection(snapshot.payload, this.acknowledged)) {
+    if (snapshot.client_revision === this.revision) {
+      this.pending = false;
+      this.dirtySince = null;
+    }
+    if (!retry && this.acknowledged && same(snapshot.payload, this.acknowledged)) {
       this.status('preserved');
       return Promise.resolve(false);
     }
-    // An untouched native form is not unfinished work, for either new or existing items.
-    if (!retry && !this.failed && !this.lastPreserved) {
-      const initial = this.baseline?.() ?? this.initialProjection;
-      if (initial && sameProjection(snapshot.payload, initial)) {
-        this.status('clean');
-        return Promise.resolve(false);
-      }
+    // The values the form opened with are no unfinished work, for either new or existing items. When the edits
+    // are undone, a stored draft would only repeat them, so it is removed instead.
+    const initial = this.baseline();
+    const undone = initial !== null && same(snapshot.payload, initial);
+    if (undone && !this.lastPreserved && !this.failed) {
+      this.status('clean');
+      return Promise.resolve(false);
     }
-    // Native editors may notify change again while synchronising a submitted form.
-    // Identical values must stay at the sequence that native success can retire.
-    if (!retry && this.submission && snapshot.client_revision > this.submission.client_revision
-      && (!this.lastAttempt || this.lastAttempt.revision <= this.submission.client_revision)
-      && sameProjection(snapshot.payload, this.submission.payload)) {
-      if (this.lastAttempt?.revision === this.submission.client_revision) {
-        this.status(this.lastAttempt.acknowledged ? 'preserved' : 'clean');
-        return Promise.resolve(false);
-      }
-      // Submission can be queued behind an older preserve. Keep its recovery copy
-      // if native Save fails, without manufacturing a later unsaved revision.
-      snapshot.client_revision = this.submission.client_revision;
-    }
-    const attempt = { revision: snapshot.client_revision, acknowledged: false };
-    this.lastAttempt = attempt;
-    const epoch = this.epoch;
+    const { epoch } = this;
     this.status('preserving');
     this.inFlight = (async () => {
       try {
-        const result = await this.request('preserve', snapshot);
+        const result = await (undone ? this.removeDraft() : this.request('preserve', snapshot));
         if (this.destroyed || epoch !== this.epoch) return false;
-        if (!result || typeof result.updated_at !== 'string' || !Number.isFinite(Date.parse(result.updated_at))
-          || typeof result.conflict !== 'boolean') {
-          throw Object.assign(new Error('Invalid draft acknowledgement'), { code: 'service_unavailable' });
-        }
-        if (result.client_revision !== snapshot.client_revision) {
-          throw Object.assign(new Error('Unexpected draft acknowledgement'), { code: 'revision_conflict' });
-        }
-        attempt.acknowledged = true;
         this.failed = null;
-        this.lastPreserved = result.updated_at;
-        this.acknowledged = snapshot.payload;
-        this.blocked = result.conflict === true;
-        const state = result.conflict
-          ? 'conflict'
-          : (this.pending ? 'dirty' : 'preserved');
-        this.status(state);
-        return true;
+        this.lastPreserved = undone ? null : result.updated_at;
+        this.acknowledged = undone ? null : snapshot.payload;
+        this.status(this.pending ? 'dirty' : (undone ? 'clean' : 'preserved'));
+        return !undone;
       } catch (error) {
-        if (this.destroyed || epoch !== this.epoch) return false;
-        // An older in-flight snapshot can retire while a later dirty sequence still needs writing.
-        if (error.code === 'draft_retired' && this.pending && this.revision > snapshot.client_revision) {
-          this.failed = null;
-          this.blocked = false;
-          return false;
-        }
+        // A save of the form ends this draft; the page is about to show the saved item.
+        if (this.destroyed || epoch !== this.epoch || this.submitting) return false;
         this.failed = snapshot;
         this.blocked = true;
-        const retryable = ['transport_failure', 'service_unavailable', 'internal_error'].includes(error.code);
-        this.status(error.code === 'base_revision_conflict' ? 'conflict' : (retryable ? 'offline' : 'unavailable'), error.code);
+        const state = error.code === 'base_revision_conflict' ? 'conflict' : 'unavailable';
+        this.status(RETRYABLE.includes(error.code) ? 'offline' : state, error.code);
         return false;
       } finally {
         this.inFlight = null;
@@ -306,21 +197,29 @@ export default class DraftRuntime {
     return this.inFlight;
   }
 
+  /**
+   * Remove the stored draft of this form. The form keeps its draft ID, so a later edit stores it again.
+   */
+  async removeDraft() {
+    try {
+      await this.request('discard', { draft_id: this.binding.draftId });
+    } catch (error) {
+      // A draft that is not stored needs no removal.
+      if (error.code !== 'draft_not_found') throw error;
+    }
+  }
+
   async candidates() {
-    const epoch = this.epoch;
-    const revision = this.revision;
+    const { epoch, revision } = this;
     if (!this.pending && !this.inFlight && !this.failed && !this.blocked && !this.lastPreserved) {
       this.status('detecting');
     }
     try {
-      const result = await this.request('detect', { draft_id: this.binding.draftId,
-        ...(this.binding.creating ? this.binding.creationSources : {}) });
+      const result = await this.request('detect', {
+        draft_id: this.binding.draftId,
+        ...(this.binding.keptDraft ? { source_id: this.binding.keptDraft } : {}),
+      });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
-      if (!result || !Array.isArray(result.candidates) || typeof result.conflict !== 'boolean'
-        || result.candidates.some((candidate) => !candidate || typeof candidate.draft_id !== 'string' || !/^[a-f0-9]{32}$/.test(candidate.draft_id)
-          || typeof candidate.updated_at !== 'string' || !Number.isFinite(Date.parse(candidate.updated_at)))) {
-        throw Object.assign(new Error('Invalid draft detection response'), { code: 'service_unavailable' });
-      }
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {
         this.blocked = true;
         this.status('conflict');
@@ -330,8 +229,7 @@ export default class DraftRuntime {
       return result;
     } catch (error) {
       if (!this.destroyed && epoch === this.epoch && this.state === 'detecting') {
-        const retryable = ['transport_failure', 'service_unavailable', 'internal_error'].includes(error.code);
-        this.status(retryable ? 'offline' : 'unavailable', error.code);
+        this.status(RETRYABLE.includes(error.code) ? 'offline' : 'unavailable', error.code);
       }
       throw error;
     }
@@ -365,13 +263,6 @@ export default class DraftRuntime {
     return this.flush(true);
   }
 
-  resumeControls() {
-    if (this.state === 'unavailable' && this.code === 'unsupported_controls' && this.failed === null) {
-      this.blocked = false;
-      this.status('clean');
-    }
-  }
-
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -379,7 +270,5 @@ export default class DraftRuntime {
     this.stopTimers();
     this.requests.forEach((controller) => controller.abort());
     this.requests.clear();
-    this.submission = null;
-    this.lastAttempt = null;
   }
 }

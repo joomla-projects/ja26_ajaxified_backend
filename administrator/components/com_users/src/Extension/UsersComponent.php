@@ -11,7 +11,6 @@
 namespace Joomla\Component\Users\Administrator\Extension;
 
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Component\Router\RouterServiceInterface;
 use Joomla\CMS\Component\Router\RouterServiceTrait;
 use Joomla\CMS\Extension\BootableExtensionInterface;
@@ -34,15 +33,25 @@ use Psr\Container\ContainerInterface;
  */
 class UsersComponent extends MVCComponent implements BootableExtensionInterface, RouterServiceInterface, FieldsFormServiceInterface, AutosaveServiceInterface
 {
-    use AutosaveServiceTrait;
     use FieldsServiceTrait;
     use RouterServiceTrait;
     use HTMLRegistryAwareTrait;
 
 
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_users.group' => true, 'com_users.level' => true, 'com_users.note' => true];
+        return [
+            'com_users.group' => [],
+            'com_users.level' => [],
+            'com_users.note'  => ['scope' => ['u_id']],
+        ];
     }
     /**
      * Booting the extension. This is the function to set up the environment of the extension like

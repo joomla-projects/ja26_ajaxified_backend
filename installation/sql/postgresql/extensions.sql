@@ -860,25 +860,20 @@ CREATE TABLE IF NOT EXISTS "#__autosave_drafts" (
   "id" bigserial NOT NULL,
   "draft_id" char(32) NOT NULL,
   "owner_id" integer NOT NULL,
-  "owner_slot" smallint NOT NULL,
-  "row_version" bigint NOT NULL DEFAULT 0,
   "context" varchar(255) NOT NULL,
   "target_id" varchar(255) DEFAULT NULL,
   "scope" text NOT NULL,
-  "schema_version" integer NOT NULL,
-  "fields" text NOT NULL,
+  "excluded_fields" text NOT NULL,
   "baseline_revision" varchar(64) DEFAULT NULL,
   "client_revision" bigint NOT NULL DEFAULT 0,
-  "retired_revision" bigint NOT NULL DEFAULT 0,
+  "saved" smallint NOT NULL DEFAULT 0,
   "payload" text DEFAULT NULL,
   "payload_digest" char(64) DEFAULT NULL,
-  "result_id" varchar(255) DEFAULT NULL,
   "created_at" timestamp without time zone NOT NULL,
   "updated_at" timestamp without time zone NOT NULL,
   "expires_at" timestamp without time zone NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT "#__autosave_drafts_idx_draft_id" UNIQUE ("draft_id"),
-  CONSTRAINT "#__autosave_drafts_idx_owner_slot" UNIQUE ("owner_id", "owner_slot")
+  CONSTRAINT "#__autosave_drafts_idx_draft_id" UNIQUE ("draft_id")
 );
 CREATE INDEX "#__autosave_drafts_idx_owner_id" ON "#__autosave_drafts" ("owner_id","context","target_id");
 CREATE INDEX "#__autosave_drafts_idx_expires_at" ON "#__autosave_drafts" ("expires_at");

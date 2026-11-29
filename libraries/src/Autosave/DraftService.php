@@ -10,185 +10,183 @@
 namespace Joomla\CMS\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
+use Joomla\CMS\Application\CMSWebApplicationInterface;
 use Joomla\CMS\Date\Date;
-use Joomla\CMS\Factory;
+use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
-use Joomla\Input\Input;
+use Joomla\Registry\Registry;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Draft-only operations and optional reconciliation after a native successful save.
+ * Draft operations of the edit forms, and the clean-up after a native save.
  *
  * @since  __DEPLOY_VERSION__
  */
 final class DraftService
 {
     /**
+     * The user state that keeps the drafts of shown forms until they keep values, like FormController keeps
+     * the IDs of the items that are open for editing.
+     *
+     * @var    string
+     * @since  __DEPLOY_VERSION__
+     */
+    public const PENDING = 'plg_system_autosave.pending';
+
+    /**
+     * The fields of a draft that the user state keeps.
+     *
+     * @var    string[]
+     * @since  __DEPLOY_VERSION__
+     */
+    private const PENDING_FIELDS = ['draft_id', 'owner_id', 'context', 'target_id', 'scope', 'excluded_fields', 'baseline_revision', 'created_at'];
+
+    /**
+     * How long the user state keeps the draft of a shown form, in seconds.
+     *
+     * @var    integer
+     * @since  __DEPLOY_VERSION__
+     */
+    private const PENDING_TTL = 86400;
+
+    /**
      * Constructor.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   AutosaveContextResolver  $resolver  Resolves the provider of a context.
+     * @param   DraftStore               $store     The draft storage.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     public function __construct(private readonly AutosaveContextResolver $resolver, private readonly DraftStore $store)
     {
     }
 
     /**
-     * Open a draft for a prepared form with supported fields.
+     * Open a draft for a prepared form.
      *
-     * @since  __DEPLOY_VERSION__
+     * Nothing is stored yet: the draft is kept in the user state of the session and stored when the form first
+     * keeps values, so a form that is only viewed leaves no draft.
+     *
+     * @param   CMSApplicationInterface  $application  The administrator application, whose session keeps the draft.
+     * @param   User                     $user         The owner of the draft.
+     * @param   array                    $descriptor   The description of the saved item, as the provider gives it.
+     * @param   Date                     $now          The current time.
+     *
+     * @return  array  The draft binding.
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    public function open(User $user, array $descriptor, Date $now): array
+    public function open(CMSApplicationInterface $application, User $user, array $descriptor, Date $now): array
     {
-        if ($descriptor['fields'] === []) {
-            throw new AutosaveException('unsupported_context', 'No supported protected controls are available.');
+        $binding = $this->store->prepare((int) $user->id, $descriptor, $now);
+
+        if ($application instanceof CMSWebApplicationInterface) {
+            $cutoff  = (new Date('@' . ($now->getTimestamp() - self::PENDING_TTL), 'UTC'))->toSql();
+            $pending = array_filter(
+                $this->pendingDrafts($application->getUserState(self::PENDING)),
+                static fn (array $draft): bool => $draft['owner_id'] === $binding['owner_id'] && $draft['created_at'] > $cutoff
+            );
+
+            $pending[$binding['draft_id']] = $binding;
+            $application->setUserState(self::PENDING, \array_slice($pending, -DraftStore::MAX_OWNER_ROWS, null, true));
         }
 
-        return $this->store->open((int) $user->id, $descriptor, $now);
+        return $binding;
     }
 
     /**
-     * List private allocation headers for a quota-blocked native administrator form.
+     * Delete all drafts of a user, for example when the user account is deleted.
      *
-     * @since __DEPLOY_VERSION__
+     * @param   integer  $owner  The user ID.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    public function allocations(User $user): array
+    public function deleteOwner(int $owner): void
     {
-        if ($user->guest || (int) $user->id <= 0 || !$user->authorise('core.login.admin')) {
-            throw new AutosaveException('forbidden', 'Private draft allocation metadata requires an authenticated administrator.');
-        }
-
-        $headers = $this->store->allocations((int) $user->id);
-        foreach ($headers as &$header) {
-            foreach (['created_at', 'updated_at', 'expires_at'] as $key) {
-                $header[$key] = (new Date($header[$key], 'UTC'))->format('Y-m-d\TH:i:s\Z');
-            }
-        }
-        unset($header);
-
-        return $headers;
+        $this->store->deleteOwner($owner);
     }
 
     /**
-     * Execute a request validated by the Autosave plugin.
+     * Execute a request of the draft endpoint.
+     *
+     * @param   string         $operation  The operation, e.g. preserve.
+     * @param   array          $request    The decoded request.
+     * @param   User           $user       The current user.
+     * @param   Date           $now        The current time.
+     * @param   Registry|null  $userState  The user state read before the request closed the session.
+     *
+     * @return  array
+     *
+     * @throws  AutosaveException          When the draft cannot be used.
+     * @throws  \InvalidArgumentException  When the request is invalid.
      *
      * @since  __DEPLOY_VERSION__
      */
-    public function execute(string $operation, array $request, User $user, Date $now): array
+    public function execute(string $operation, array $request, User $user, Date $now, ?Registry $userState = null): array
     {
         $keys = match ($operation) {
-            'preserve'          => ['draft_id', 'client_revision', 'schema_version', 'payload'],
+            'preserve'          => ['draft_id', 'client_revision', 'payload'],
             'read'              => ['draft_id', 'source_id'],
             'detect', 'discard' => ['draft_id'],
             default             => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
 
-        $optional = $operation === 'detect' ? ['creation_id', 'acknowledged_id'] : [];
+        // Detection may name the draft that the browser tab of a new form kept before a reload.
+        $optional = $operation === 'detect' ? ['source_id' => true] : [];
 
         if (
-            array_diff_key($request, array_flip(array_merge($keys, $optional))) || array_diff_key(array_flip($keys), $request)
-            || !\is_string($request['draft_id'])
+            array_diff_key(array_flip($keys), $request) || array_diff_key($request, array_flip($keys), $optional)
+            || !\is_string($request['draft_id']) || !\is_string($request['source_id'] ?? '')
         ) {
-            throw new \InvalidArgumentException('Invalid draft envelope.');
+            throw new \InvalidArgumentException('Invalid draft request.');
         }
 
         $owner = (int) $user->id;
-        $id    = $request['draft_id'];
 
         if ($operation === 'discard') {
-            $this->store->discard($owner, $id);
+            $this->store->discard($owner, $request['draft_id']);
 
             return ['discarded' => true];
         }
 
+        $binding = $this->binding($owner, $request['draft_id'], $now, $userState);
+        $current = $this->provider($binding['context'])->read($binding, $user, $userState);
+
         if ($operation === 'preserve') {
-            if (!\is_int($request['client_revision']) || !\is_int($request['schema_version'])) {
-                throw new \InvalidArgumentException('Invalid draft sequence or schema.');
+            if (!\is_int($request['client_revision']) || $request['client_revision'] < 1) {
+                throw new \InvalidArgumentException('Invalid draft revision.');
             }
 
-            $conflict = false;
-            $row      = $this->store->preserve(
-                $owner,
-                $id,
-                $request['client_revision'],
-                $request['payload'],
-                $now,
-                function (array $binding, mixed $payload) use ($user, $request, &$conflict): array {
-                    $provider = $this->provider($binding['context']);
+            if ($current['revision'] !== $binding['baseline_revision']) {
+                throw new AutosaveException('base_revision_conflict', 'The saved item changed. Recover explicitly in a fresh form.');
+            }
 
-                    if ($request['schema_version'] !== $binding['schema_version']) {
-                        throw new AutosaveException('unsupported_schema_version', 'The draft schema is incompatible.');
-                    }
+            // The binding keeps the names of fields excluded from this form's drafts.
+            $payload = DraftPayload::normalize($request['payload'], $binding['excluded_fields']);
+            $row     = $this->store->preserve($binding, $request['client_revision'], $payload, $now);
+            $this->store->prune($row);
 
-                    $payload = DraftProjection::normalize($payload, $binding['fields']);
-                    $current = $provider->read($this->providerIdentity($binding), $user, $payload);
-
-                    foreach (array_intersect_key($binding['fields'], $payload) as $key => $field) {
-                        if (!isset($current['fields'][$key]) || $current['fields'][$key]['control'] !== $field['control']) {
-                            throw new AutosaveException('schema_version_conflict', 'The protected controls changed. Reopen the native form.');
-                        }
-                    }
-
-                    $conflict = $current['revision'] !== $binding['baseline_revision'];
-
-                    if ($conflict && $binding['result_id'] === null) {
-                        throw new AutosaveException('base_revision_conflict', 'The saved item changed. Recover explicitly in a fresh form.');
-                    }
-
-                    // After definite success without a specific result revision, retain later values
-                    // against the earlier baseline and disclose conflict; never guess a new baseline.
-                    return $payload;
-                }
-            );
-
-            return [
-                'client_revision' => $row['client_revision'],
-                'updated_at'      => $row['updated_at'],
-                'conflict'        => $conflict,
-            ];
+            return ['client_revision' => $row['client_revision'], 'updated_at' => $row['updated_at']];
         }
 
-        $binding = $this->store->read($owner, $id, $now);
-        $current = $this->provider($binding['context'])->read($this->providerIdentity($binding), $user, $binding['payload']);
-
         if ($operation === 'detect') {
-            $sources = null;
+            $candidates = $this->store->find($binding, $now);
 
+            // A new form starts fresh. Only the draft that the same browser tab kept, e.g. before a reload, is offered.
             if ($binding['target_id'] === null) {
-                $sources = [];
-                foreach (['creation_id', 'acknowledged_id'] as $key) {
-                    if (!\array_key_exists($key, $request)) {
-                        continue;
-                    }
-                    if (!\is_string($request[$key]) || preg_match('/^[a-f0-9]{32}$/D', $request[$key]) !== 1) {
-                        throw new \InvalidArgumentException('Invalid creation recovery reference.');
-                    }
-                    $sources[] = $request[$key];
-                }
-                $sources = array_values(array_unique($sources));
-            } elseif (isset($request['creation_id']) || isset($request['acknowledged_id'])) {
-                throw new \InvalidArgumentException('Creation recovery references cannot change record discovery.');
-            }
-
-            $candidates = $this->store->find($owner, $binding, $now, $sources)['candidates'];
-
-            if ($sources !== null) {
-                $headers    = array_column($candidates, null, 'draft_id');
-                $candidates = [];
-                foreach ($sources as $sourceId) {
-                    if (isset($headers[$sourceId])) {
-                        $candidates[] = $headers[$sourceId];
-                        break;
-                    }
-                }
+                $candidates = array_values(array_filter(
+                    $candidates,
+                    static fn (array $candidate): bool => $candidate['draft_id'] === ($request['source_id'] ?? null)
+                ));
             }
 
             foreach ($candidates as &$candidate) {
-                $candidate['updated_at']         = (new Date($candidate['updated_at'], 'UTC'))->format('Y-m-d\TH:i:s\Z');
-                $candidate['conflict']           = $candidate['baseline_revision'] !== $current['revision'];
-                $candidate['uncertain_creation'] = $binding['target_id'] === null;
+                $candidate['conflict'] = $candidate['baseline_revision'] !== $current['revision'];
                 unset($candidate['baseline_revision']);
             }
 
@@ -208,258 +206,103 @@ final class DraftService
             throw new AutosaveException('scope_conflict', 'The recovery source does not match this native form.');
         }
 
-        if ($source['schema_version'] !== $binding['schema_version']) {
-            throw new AutosaveException('unsupported_schema_version', 'The recovery source is incompatible.');
-        }
-
-        // Current access applies to the source too, including its proposed creation category.
-        $sourceCurrent = $this->provider($source['context'])->read($this->providerIdentity($source), $user, $source['payload']);
-        $eligible      = array_intersect_key($binding['fields'], $current['fields'], $sourceCurrent['fields'], $source['payload']);
-        $payload       = [];
-        $omitted       = [];
-
-        foreach ($source['payload'] as $key => $value) {
-            if (
-                !isset($eligible[$key], $source['fields'][$key])
-                || $eligible[$key]['control'] !== $source['fields'][$key]['control']
-                || $eligible[$key]['control'] !== $current['fields'][$key]['control']
-                || $eligible[$key]['control'] !== $sourceCurrent['fields'][$key]['control']
-            ) {
-                $omitted[] = $key;
-                continue;
-            }
-
-            $payload[$key] = $value;
-        }
-
+        // Only the owner's own draft values are returned, never values of the saved item.
         return [
-            'source_revision'    => $source['client_revision'],
-            'payload'            => $payload,
-            'canonical'          => array_intersect_key($current['values'], $payload),
-            'omitted'            => $omitted,
-            'conflict'           => $source['baseline_revision'] !== $current['revision'],
-            'uncertain_creation' => $source['target_id'] === null,
-            'updated_at'         => $source['updated_at'],
+            'payload'    => DraftPayload::normalize($source['payload'], $binding['excluded_fields']),
+            'conflict'   => $source['baseline_revision'] !== $current['revision'],
+            'updated_at' => $source['updated_at'],
         ];
     }
 
     /**
-     * Called only by the native controller's successful path, never by a browser draft endpoint.
+     * Clear the user's drafts of an item after a native model saved it, and close the submitted draft.
      *
-     * @since  __DEPLOY_VERSION__
-     */
-    public function reconcile(
-        User $user,
-        array $metadata,
-        string $context,
-        ?string $source,
-        array $scope,
-        string $task,
-        string $result,
-        ?string $revision,
-        Date $now,
-        bool $identityMayChange = false,
-        ?array $resultScope = null
-    ): void {
-        if (
-            array_diff_key($metadata, ['draft_id' => true, 'revision' => true, 'source_id' => true, 'source_revision' => true])
-            || !isset($metadata['draft_id'], $metadata['revision']) || !\is_string($metadata['draft_id'])
-            || !\is_string($metadata['revision']) || preg_match('/^[1-9][0-9]{0,15}$/D', $metadata['revision']) !== 1
-            || (int) $metadata['revision'] > DraftStore::MAX_REVISION
-        ) {
-            throw new \InvalidArgumentException('Invalid optional draft metadata.');
-        }
-
-        $recovery = null;
-
-        if (\array_key_exists('source_id', $metadata) || \array_key_exists('source_revision', $metadata)) {
-            if (
-                !isset($metadata['source_id'], $metadata['source_revision']) || !\is_string($metadata['source_id'])
-                || !\is_string($metadata['source_revision']) || preg_match('/^[1-9][0-9]{0,15}$/D', $metadata['source_revision']) !== 1
-                || (int) $metadata['source_revision'] > DraftStore::MAX_REVISION
-            ) {
-                throw new \InvalidArgumentException('Invalid optional recovered snapshot metadata.');
-            }
-
-            $recovery = ['draft_id' => $metadata['source_id'], 'revision' => (int) $metadata['source_revision']];
-        }
-
-        $this->store->reconcile(
-            (int) $user->id,
-            $metadata['draft_id'],
-            (int) $metadata['revision'],
-            $context,
-            $source,
-            $scope,
-            $task,
-            $result,
-            $revision,
-            $now,
-            $recovery,
-            $identityMayChange,
-            $resultScope
-        );
-    }
-
-    /**
-     * Absence or failure of draft storage cannot alter native controller success or navigation.
+     * Called by the system plugin on the model's after save event, never by a browser draft endpoint.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   CMSApplicationInterface  $application  The native administrator application.
+     * @param   string                   $context      The model context, e.g. com_content.article.
+     * @param   Table                    $table        The saved table.
+     * @param   string                   $task         The controller task, e.g. apply.
+     * @param   Date                     $now          The current time.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    public static function reconcileNativeSave(
-        CMSApplicationInterface $application,
-        Input $input,
-        string $context,
-        ?string $source,
-        array $scope,
-        ?string $task,
-        string $result,
-        ?string $revision = null,
-        bool $identityMayChange = false,
-        array $completedScopeKeys = [],
-        array $changedScopeKeys = []
-    ): void {
-        if ($task === null || $task === '') {
+    public function reconcileSave(CMSApplicationInterface $application, string $context, Table $table, string $task, Date $now): void
+    {
+        $result = (int) $table->getId();
+
+        if ($result <= 0 || !\in_array($task, DraftStore::SAVE_TASKS, true)) {
             return;
         }
 
-        $metadata = $input->post->get('autosave', [], 'array');
+        // Only a context that keeps drafts is reconciled.
+        $this->provider($context);
 
-        if ($metadata === []) {
+        $owner = (int) $application->getIdentity()->id;
+        $id    = $application->getInput()->post->get('autosave', [], 'array')['draft_id'] ?? null;
+        $id    = \is_string($id) ? $id : null;
+
+        // The saved item is the source of truth, and its versions keep its history: the user's other drafts
+        // of it are no longer offered.
+        $this->store->discardItem($owner, $context, (string) $result, $id);
+
+        if ($id === null) {
             return;
         }
 
         try {
-            $service     = Factory::getContainer()->get(self::class);
-            $resultScope = null;
-            // Native success may complete a blank creation or change explicitly declared scope keys.
-            if (($source === null && $completedScopeKeys !== []) || ($source !== null && $changedScopeKeys !== [])) {
-                $binding = $service->store->read((int) $application->getIdentity()->id, $metadata['draft_id'], new Date('now', 'UTC'));
-                if ($binding['context'] === $context && $binding['target_id'] === $source && array_keys($binding['scope']) === array_keys($scope)) {
-                    $compatible = true;
-                    foreach ($scope as $name => $value) {
-                        if (
-                            $binding['scope'][$name] !== $value
-                            && ($source === null ? (!\in_array($name, $completedScopeKeys, true) || !\in_array($binding['scope'][$name], ['', '0', null], true)) : !\in_array($name, $changedScopeKeys, true))
-                        ) {
-                            $compatible = false;
-                        }
-                    }
-                    if ($compatible) {
-                        $resultScope = $scope;
-                        $scope       = $binding['scope'];
-                    }
-                }
-            }
-            $service->reconcile(
-                $application->getIdentity(),
-                $metadata,
-                $context,
-                $source,
-                $scope,
-                $task,
-                $result,
-                $revision,
-                new Date('now', 'UTC'),
-                $identityMayChange,
-                $resultScope
-            );
-        } catch (AutosaveException | \InvalidArgumentException) {
-            // Ignore missing or incompatible draft metadata after a successful save.
-        } catch (\Throwable $exception) {
-            try {
-                // No payload, request, stack trace or exception text belongs in normal logs.
-                $application->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
-            } catch (\Throwable) {
-                // Keep the successful save if logging fails.
-            }
-        }
-    }
-
-
-    /**
-     * Prepare the saved item's scope and reconcile its submitted draft.
-     *
-     * @since  __DEPLOY_VERSION__
-     */
-    public static function reconcileNativeModelSave(
-        CMSApplicationInterface $application,
-        Input $input,
-        \Joomla\CMS\MVC\Model\BaseDatabaseModel $model,
-        string $context,
-        ?string $task,
-        string $key = 'id',
-        array $completedScopeKeys = [],
-        array $changedScopeKeys = []
-    ): void {
-        if ($task === null || $task === '' || $input->post->get('autosave', [], 'array') === []) {
+            $session = $application instanceof CMSWebApplicationInterface ? $application->getSession()->get('registry') : null;
+            $binding = $this->binding($owner, $id, $now, $session instanceof Registry ? $session : null);
+        } catch (AutosaveException | \RuntimeException) {
+            // A draft that is gone or expired needs no closing.
             return;
         }
-        try {
-            $result = (int) $model->getState($model->getName() . '.id');
-            if ($result <= 0) {
-                return;
-            }
-            $item     = $model->getItem($result);
-            $form     = $model->getForm((array) $item, false);
-            $provider = $application->bootComponent(AutosaveContext::getComponentName($context))->getAutosaveProvider($context);
-            if (!$form || !$provider instanceof DraftProviderInterface) {
-                return;
-            }
-            $descriptor = $provider->describe($form, $item, $application->getIdentity());
-            if ($descriptor['target'] !== (string) $result) {
-                return;
-            }
-            self::reconcileNativeSave(
-                $application,
-                $input,
-                $context,
-                $input->getInt($key) > 0 ? (string) $input->getInt($key) : null,
-                $descriptor['scope'],
-                $task,
-                (string) $result,
-                // This read proves current scope, not the exact revision committed by this save.
-                // Preserve the original baseline for later edits rather than attributing another writer.
-                null,
-                false,
-                $completedScopeKeys,
-                $changedScopeKeys
-            );
-        } catch (AutosaveException) {
-            // Keep the successful save if draft preparation fails.
-        } catch (\Throwable $exception) {
-            try {
-                $application->getLogger()->warning('Optional draft save preparation failed.', ['exception_class' => $exception::class]);
-            } catch (\Throwable) {
-                // Keep the successful save if logging fails.
-            }
+
+        if ($binding['context'] === $context) {
+            $this->store->close($binding, $now);
         }
     }
 
     /**
-     * Return only the native identity needed by a component provider.
-     *
-     * @return array{context: string, target_id: ?string, scope: array}
-     *
-     * @since __DEPLOY_VERSION__
+     * Read a draft, or the draft that a shown form keeps in the session until it keeps values.
      */
-    private function providerIdentity(array $binding): array
+    private function binding(int $owner, string $id, Date $now, ?Registry $userState): array
     {
-        return [
-            'context'   => $binding['context'],
-            'target_id' => $binding['target_id'],
-            'scope'     => $binding['scope'],
-        ];
-    }
+        try {
+            $binding = $this->store->read($owner, $id, $now);
+        } catch (AutosaveException $exception) {
+            $binding = $exception->getErrorCode() === 'draft_not_found' && $userState !== null
+                ? $this->pendingDrafts($userState->get(self::PENDING))[$id] ?? null
+                : null;
 
-    private function provider(string $context): DraftProviderInterface
-    {
-        $provider = $this->resolver->resolve($context);
-
-        if (!$provider instanceof DraftProviderInterface) {
-            throw new AutosaveException('unsupported_context', 'This context has no native draft provider.');
+            if ($binding === null || $binding['owner_id'] !== $owner) {
+                throw $exception;
+            }
         }
 
-        return $provider;
+        return $binding;
+    }
+
+    /**
+     * Read the drafts kept in the user state, which the session may return as objects.
+     */
+    private function pendingDrafts(mixed $value): array
+    {
+        $drafts = [];
+
+        foreach ((array) json_decode(json_encode($value ?? []), true) as $id => $draft) {
+            if (\is_array($draft) && array_keys($draft) === self::PENDING_FIELDS && $draft['draft_id'] === $id && \is_int($draft['owner_id'])) {
+                $drafts[$id] = $draft;
+            }
+        }
+
+        return $drafts;
+    }
+
+    private function provider(string $context): DraftProvider
+    {
+        return $this->resolver->resolve($context);
     }
 }

@@ -10,13 +10,13 @@
 
 namespace Joomla\Plugin\Task\Autosave\Extension;
 
-use Joomla\CMS\Autosave\DraftStore;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Component\Scheduler\Administrator\Event\ExecuteTaskEvent;
 use Joomla\Component\Scheduler\Administrator\Task\Status;
 use Joomla\Component\Scheduler\Administrator\Traits\TaskPluginTrait;
+use Joomla\Database\DatabaseAwareTrait;
 use Joomla\Event\SubscriberInterface;
 
 // phpcs:disable PSR1.Files.SideEffects
@@ -24,21 +24,19 @@ use Joomla\Event\SubscriberInterface;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * Scheduled cleanup for retained Autosave data.
+ * Deletes expired autosave drafts, as the Delete Action Logs task deletes old action logs.
  *
  * @since  __DEPLOY_VERSION__
  */
 final class Autosave extends CMSPlugin implements SubscriberInterface
 {
+    use DatabaseAwareTrait;
     use TaskPluginTrait;
-
-    private const MAX_PURGE_ROWS = 1000;
-
-    private const MAX_PURGE_SECONDS = 5;
 
     /**
      * Supported task routines.
      *
+     * @var    array
      * @since  __DEPLOY_VERSION__
      */
     private const TASKS_MAP = [
@@ -51,26 +49,17 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Load the plugin language automatically.
      *
-     * @var boolean
-     *
+     * @var    boolean
      * @since  __DEPLOY_VERSION__
      */
     protected $autoloadLanguage = true;
 
     /**
-     * Constructor.
+     * Returns an array of events this subscriber will listen to.
      *
-     * @since  __DEPLOY_VERSION__
-     */
-    public function __construct(
-        array $config,
-        private readonly DraftStore $drafts
-    ) {
-        parent::__construct($config);
-    }
-
-    /**
-     * {@inheritDoc}
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
      */
     public static function getSubscribedEvents(): array
     {
@@ -81,43 +70,31 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Purge one instance at a time within a soft run budget, using native Scheduler continuation.
+     * Delete the expired drafts.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   ExecuteTaskEvent  $event  The task event.
+     *
+     * @return  integer  The exit code.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function cleanup(ExecuteTaskEvent $event): int
     {
-        $now      = new Date('now', 'UTC');
-        $deadline = hrtime(true) + self::MAX_PURGE_SECONDS * 1000000000;
-        $deleted  = 0;
+        $db    = $this->getDatabase();
+        $now   = (new Date('now', 'UTC'))->toSql();
+        $query = $db->createQuery()
+            ->delete($db->quoteName('#__autosave_drafts'))
+            ->where($db->quoteName('expires_at') . ' <= :now')
+            ->bind(':now', $now);
 
         try {
-            do {
-                $count = $this->drafts->purge($now, min(DraftStore::PURGE_BATCH_SIZE, self::MAX_PURGE_ROWS - $deleted), $deadline);
-                $deleted += $count;
-            } while ($count > 0 && $deleted < self::MAX_PURGE_ROWS && hrtime(true) < $deadline);
-
-            $remaining = $this->drafts->hasExpired($now);
-        } catch (\Throwable $exception) {
-            try {
-                $this->logTask('Autosave cleanup failed. ' . $exception::class, 'error');
-            } catch (\Throwable) {
-                // A failed logger cannot replace the cleanup failure status.
-            }
-
+            $db->setQuery($query)->execute();
+        } catch (\RuntimeException) {
             return Status::KNOCKOUT;
         }
 
-        try {
-            $this->logTask(Text::sprintf('PLG_TASK_AUTOSAVE_DRAFT_CLEANUP_RESULT', $deleted));
+        $this->logTask(Text::sprintf('PLG_TASK_AUTOSAVE_DRAFT_CLEANUP_RESULT', $db->getAffectedRows()));
 
-            if ($remaining) {
-                $this->logTask(Text::_('PLG_TASK_AUTOSAVE_DRAFT_CLEANUP_REMAINING'));
-            }
-        } catch (\Throwable) {
-            // Reporting must not change the completed cleanup result or continuation decision.
-        }
-
-        return $remaining ? Status::WILL_RESUME : Status::OK;
+        return Status::OK;
     }
 }

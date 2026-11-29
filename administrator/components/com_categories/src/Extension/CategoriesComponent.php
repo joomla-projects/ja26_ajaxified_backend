@@ -11,7 +11,6 @@
 namespace Joomla\Component\Categories\Administrator\Extension;
 
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Extension\BootableExtensionInterface;
 use Joomla\CMS\Extension\MVCComponent;
 use Joomla\CMS\HTML\HTMLRegistryAwareTrait;
@@ -29,12 +28,20 @@ use Psr\Container\ContainerInterface;
  */
 class CategoriesComponent extends MVCComponent implements BootableExtensionInterface, AutosaveServiceInterface
 {
-    use AutosaveServiceTrait;
     use HTMLRegistryAwareTrait;
 
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_categories.category' => true];
+        return [
+            'com_categories.category' => ['scope' => ['extension']],
+        ];
     }
 
     /**

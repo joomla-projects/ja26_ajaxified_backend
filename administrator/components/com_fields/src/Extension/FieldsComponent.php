@@ -11,7 +11,6 @@
 namespace Joomla\Component\Fields\Administrator\Extension;
 
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Categories\CategoryServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceTrait;
 use Joomla\CMS\Extension\MVCComponent;
@@ -27,12 +26,21 @@ use Joomla\CMS\Extension\MVCComponent;
  */
 class FieldsComponent extends MVCComponent implements CategoryServiceInterface, AutosaveServiceInterface
 {
-    use AutosaveServiceTrait;
     use CategoryServiceTrait;
 
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_fields.group' => true, 'com_fields.field' => true];
+        return [
+            'com_fields.field' => ['scope' => ['context']],
+            'com_fields.group' => ['scope' => ['context']],
+        ];
     }
 
     /**

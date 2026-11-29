@@ -1,0 +1,285 @@
+/**
+ * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ */
+
+/**
+ * Group name and value pairs by name, keeping the submitted order of the values.
+ *
+ * @param {Array<Array<string>>} pairs  Name and value pairs.
+ *
+ * @returns {Map<string, Array<string>>}
+ */
+const group = (pairs) => {
+  const values = new Map();
+
+  pairs.forEach(([name, value]) => {
+    if (!values.has(name)) {
+      values.set(name, []);
+    }
+
+    values.get(name).push(value);
+  });
+
+  return values;
+};
+
+/**
+ * Get the form controls submitting a name.
+ *
+ * @param {HTMLFormElement} form  The edit form.
+ * @param {string}          name  The control name.
+ *
+ * @returns {Array<HTMLElement>}
+ */
+const controls = (form, name) => Array.from(form.elements).filter((element) => element.name === name);
+
+/**
+ * Get the label of a field as the form shows it. Joomla renders a field label with the ID <field id>-lbl.
+ *
+ * @param {HTMLFormElement} form  The edit form.
+ * @param {string}          name  The control name.
+ *
+ * @returns {string} The label, or an empty string for a field without a label, such as a hidden field.
+ */
+const label = (form, name) => {
+  const [element] = controls(form, name);
+  const ids = [element?.id, element?.closest('fieldset')?.id].filter(Boolean);
+
+  for (let index = 0; index < ids.length; index += 1) {
+    const text = form.ownerDocument.getElementById(`${ids[index]}-lbl`)?.textContent.trim();
+
+    if (text) {
+      return text;
+    }
+  }
+
+  return '';
+};
+
+/**
+ * Show values as the form does: option text for lists and the label of a choice.
+ *
+ * @param {HTMLFormElement} form    The edit form.
+ * @param {string}          name    The control name.
+ * @param {Array<string>}   values  The submitted values.
+ *
+ * @returns {string}
+ */
+const display = (form, name, values) => {
+  const elements = controls(form, name);
+  const select = elements.find((element) => element.tagName === 'SELECT');
+
+  return values.map((value) => {
+    if (select) {
+      const option = Array.from(select.options).find((item) => item.value === value);
+
+      return option ? option.textContent.trim() : value;
+    }
+
+    const choice = elements.find((element) => (element.type === 'radio' || (element.type === 'checkbox' && name.endsWith('[]')))
+      && element.value === value);
+    const text = choice?.labels?.[0]?.textContent.trim();
+
+    return text || value;
+  }).join(', ');
+};
+
+/**
+ * Highlight the words that differ, as the version comparison does.
+ * Added and removed words are also named for screen readers, not shown by colour alone.
+ *
+ * @param {Document} document  The document.
+ * @param {string}   current   The current text.
+ * @param {string}   draft     The draft text.
+ *
+ * @returns {DocumentFragment}
+ */
+const difference = (document, current, draft) => {
+  const fragment = document.createDocumentFragment();
+
+  if (typeof globalThis.Diff?.diffWords !== 'function') {
+    fragment.append(document.createTextNode(draft));
+
+    return fragment;
+  }
+
+  globalThis.Diff.diffWords(current, draft).forEach((part) => {
+    let element = document.createElement('span');
+
+    if (part.added || part.removed) {
+      const change = document.createElement('span');
+
+      element = document.createElement(part.added ? 'ins' : 'del');
+      element.style.backgroundColor = part.added ? '#a6f3a6' : '#f8cbcb';
+      change.className = 'visually-hidden';
+      change.textContent = `${Joomla.Text._(part.added ? 'PLG_SYSTEM_AUTOSAVE_COMPARE_ADDED' : 'PLG_SYSTEM_AUTOSAVE_COMPARE_REMOVED')} `;
+      element.append(change);
+    }
+
+    element.style.borderRadius = '.2rem';
+    element.append(document.createTextNode(part.value));
+    fragment.append(element);
+  });
+
+  return fragment;
+};
+
+/**
+ * Build a table like the tables of the Versions dialog.
+ *
+ * @param {Document}            document  The document.
+ * @param {string}              caption   The language key of the caption.
+ * @param {Array<string>}       columns   The language keys of the column headings.
+ * @param {Array<HTMLElement>}  rows      The table rows.
+ *
+ * @returns {HTMLTableElement}
+ */
+const table = (document, caption, columns, rows) => {
+  const element = document.createElement('table');
+  const title = document.createElement('caption');
+  const head = document.createElement('thead');
+  const headings = document.createElement('tr');
+  const body = document.createElement('tbody');
+
+  element.className = 'table';
+  title.className = 'visually-hidden';
+  title.textContent = Joomla.Text._(caption);
+  columns.forEach((key, index) => {
+    const cell = document.createElement('th');
+
+    cell.scope = 'col';
+    // As in the Versions comparison, the field names take a quarter of the width.
+    if (index === 0) {
+      cell.className = 'w-25';
+    }
+    cell.textContent = Joomla.Text._(key);
+    headings.append(cell);
+  });
+  head.append(headings);
+  body.append(...rows);
+  element.append(title, head, body);
+
+  return element;
+};
+
+/**
+ * Build a table row with a field heading and text cells.
+ *
+ * @param {Document}                       document  The document.
+ * @param {string}                         heading   The field label.
+ * @param {Array<string|DocumentFragment>} cells     The cell contents.
+ *
+ * @returns {HTMLTableRowElement}
+ */
+const row = (document, heading, cells) => {
+  const element = document.createElement('tr');
+  const field = document.createElement('th');
+
+  field.scope = 'row';
+  field.textContent = heading;
+  element.append(field);
+  cells.forEach((content) => {
+    const cell = document.createElement('td');
+
+    cell.append(content);
+    element.append(cell);
+  });
+
+  return element;
+};
+
+/**
+ * Show a message instead of an empty table.
+ *
+ * @param {Document} document  The document.
+ * @param {string}   key       The language key of the message.
+ *
+ * @returns {HTMLParagraphElement}
+ */
+const message = (document, key) => {
+  const element = document.createElement('p');
+
+  element.textContent = Joomla.Text._(key);
+
+  return element;
+};
+
+/**
+ * Show the fields where the unsaved changes differ from the current form, as the Versions comparison does.
+ *
+ * @param {HTMLFormElement}      form     The edit form.
+ * @param {Array<Array<string>>} current  The current form values.
+ * @param {Array<Array<string>>} draft    The draft values.
+ *
+ * @returns {HTMLElement}
+ */
+export function compareDraft(form, current, draft) {
+  const document = form.ownerDocument;
+  const currentValues = group(current);
+  const draftValues = group(draft);
+  const names = [...new Set([...draftValues.keys(), ...currentValues.keys()])];
+  const rows = [];
+
+  names.forEach((name) => {
+    const left = display(form, name, currentValues.get(name) || []);
+    const right = display(form, name, draftValues.get(name) || []);
+
+    if (left !== right) {
+      rows.push(row(document, label(form, name) || name, [left, right, difference(document, left, right)]));
+    }
+  });
+
+  if (!rows.length) {
+    return message(document, 'PLG_SYSTEM_AUTOSAVE_COMPARE_NONE');
+  }
+
+  return table(document, 'PLG_SYSTEM_AUTOSAVE_COMPARE_TITLE', [
+    'PLG_SYSTEM_AUTOSAVE_COMPARE_FIELD',
+    'PLG_SYSTEM_AUTOSAVE_COMPARE_CURRENT',
+    'PLG_SYSTEM_AUTOSAVE_COMPARE_DRAFT',
+    'PLG_SYSTEM_AUTOSAVE_COMPARE_CHANGES',
+  ], rows);
+}
+
+/**
+ * Submit draft values to the native reload task, which shows them in the edit form without saving.
+ *
+ * The control fields of the edit form are kept, such as the form token and the return URL.
+ *
+ * @param {HTMLFormElement}      form   The edit form.
+ * @param {string}               task   The reload task, for example article.reload.
+ * @param {Array<Array<string>>} pairs  The draft values.
+ *
+ * @returns {void}
+ */
+export function restoreDraft(form, task, pairs) {
+  const document = form.ownerDocument;
+  const target = document.createElement('form');
+  const add = (name, value) => {
+    const input = document.createElement('input');
+
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value;
+    target.append(input);
+  };
+
+  target.method = 'post';
+  target.action = form.action;
+  target.hidden = true;
+
+  Array.from(form.elements).forEach((element) => {
+    if (element.type !== 'hidden' || element.disabled || !element.name || element.name === 'task'
+      || element.name.startsWith('jform[') || element.name.startsWith('autosave[')) {
+      return;
+    }
+
+    add(element.name, element.value);
+  });
+
+  pairs.forEach(([name, value]) => add(name, value));
+  add('task', '');
+  document.body.append(target);
+  Joomla.submitform(task, target);
+}

@@ -264,6 +264,7 @@ class ExtensionHelper
 
         // Core plugin extensions - privacy
         ['plugin', 'actionlogs', 'privacy', 0],
+        ['plugin', 'autosave', 'privacy', 0],
         ['plugin', 'consents', 'privacy', 0],
         ['plugin', 'contact', 'privacy', 0],
         ['plugin', 'content', 'privacy', 0],

@@ -13,7 +13,6 @@ namespace Joomla\Component\Contact\Administrator\Extension;
 use Joomla\CMS\Association\AssociationServiceInterface;
 use Joomla\CMS\Association\AssociationServiceTrait;
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\AutosaveServiceTrait;
 use Joomla\CMS\Categories\CategoryServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceTrait;
 use Joomla\CMS\Component\Router\RouterServiceInterface;
@@ -54,7 +53,6 @@ class ContactComponent extends MVCComponent implements
     RouterServiceInterface,
     TagServiceInterface
 {
-    use AutosaveServiceTrait;
     use AssociationServiceTrait;
     use HTMLRegistryAwareTrait;
     use RouterServiceTrait;
@@ -65,9 +63,18 @@ class ContactComponent extends MVCComponent implements
         CategoryServiceTrait::prepareForm insteadof FieldsServiceTrait;
     }
 
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     public function getAutosaveContexts(): array
     {
-        return ['com_contact.contact' => true];
+        return [
+            'com_contact.contact' => [],
+        ];
     }
 
     /**
