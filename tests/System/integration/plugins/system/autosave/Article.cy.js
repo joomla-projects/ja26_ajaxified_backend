@@ -81,9 +81,11 @@ describe('Native Article draft protection', () => {
     cy.get('#plg-system-autosave-status button').should('not.exist');
     cy.get('#system-message-container joomla-alert[type="warning"]').should('have.length', 1)
       .and('contain.text', 'Autosave cannot reach the server');
-    // Autosave tries again after its interval, or at once when the browser is back online.
+    // Autosave tries again after its interval, or at once when the browser is back online. Each failure is
+    // waited for on the page, as the request ends before the page has handled the answer.
     cy.window().trigger('online');
     cy.wait('@detectDraft').its('response.statusCode').should('equal', 503);
+    cy.get('[data-draft-state="offline"]').should('be.visible');
     cy.get('#system-message-container joomla-alert[type="warning"]').should('have.length', 1);
     cy.window().trigger('online');
     cy.wait('@detectDraft').its('response.body.success').should('equal', true);
@@ -176,18 +178,18 @@ describe('Native Article draft protection', () => {
       // The draft is the whole form, so its access replaces the access chosen after reopening.
       cy.get('#jform_access option:selected').should('have.text', 'Public');
       // A reload shows the restored values again, as the native form keeps them in the session. The work done
-      // since is offered, and those older values are not stored as newer work.
+      // since is offered, newest first, and those older values are not autosaved as newer work.
+      // The page waits are not counted: earlier pages of this test sent requests that it did not wait for.
       cy.get('#jform_title').clear().type('Recovered autosave title, continued');
-      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.get('[data-draft-state="preserved"]', { timeout: 10000 }).should('be.visible');
       cy.reload();
       rememberInstance();
-      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('[data-draft-alert] [data-draft-action="review"]').should('be.visible');
       cy.get('#jform_title').should('have.value', 'Recovered autosave title');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
-      cy.get('[data-draft-alert] [data-draft-action="review"]').should('be.visible').click();
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
       cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="restore"]').click();
       cy.clickDialogConfirm(true);
-      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
       cy.get('#jform_title').should('have.value', 'Recovered autosave title, continued');
       cy.clickToolbarButton('Save & Close');
       cy.checkForSystemMessage('Article saved.');

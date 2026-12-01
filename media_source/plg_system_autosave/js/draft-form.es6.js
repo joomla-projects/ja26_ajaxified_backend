@@ -333,18 +333,26 @@ const mountDraftForm = (form, configuration) => {
     });
   };
 
-  const refresh = async () => {
-    let result;
-    try {
-      result = await runtime.candidates();
-      undetected = false;
-    } catch (error) {
-      undetected = true;
-      throw error;
-    }
-    if (destroyed) return;
-    candidates = result.candidates.filter((candidate) => candidate.draft_id !== source);
-    showAlert();
+  // One detection runs at a time, so an older result cannot replace a newer one. A detection that is asked for
+  // while one runs gets the result of that one.
+  let detection = null;
+  const refresh = () => {
+    detection ??= (async () => {
+      let result;
+      try {
+        result = await runtime.candidates();
+        undetected = false;
+      } catch (error) {
+        undetected = true;
+        throw error;
+      }
+      if (destroyed) return;
+      candidates = result.candidates.filter((candidate) => candidate.draft_id !== source);
+      showAlert();
+    })().finally(() => {
+      detection = null;
+    });
+    return detection;
   };
 
   alertActions.review = () => {

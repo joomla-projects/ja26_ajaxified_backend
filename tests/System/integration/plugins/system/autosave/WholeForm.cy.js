@@ -19,6 +19,7 @@ describe('Autosave of the whole edit form', () => {
       const task = new URL(request.url).searchParams.get('task');
       if (task === 'draft.detect') request.alias = 'detectDraft';
       if (task === 'draft.preserve') request.alias = 'preserveDraft';
+      if (task === 'draft.discard') request.alias = 'discardDraft';
     });
   });
 
@@ -35,6 +36,8 @@ describe('Autosave of the whole edit form', () => {
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
 
       // setValue() fires no DOM event; the editor content is read through the editor API when the form is captured.
+      // TinyMCE ignores content that is set before it has loaded the content of its field.
+      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body');
       cy.window().then((win) => {
         win.Joomla.editors.instances.jform_articletext.setValue('<p>Unsaved editor body</p>');
       });
@@ -83,7 +86,9 @@ describe('Autosave of the whole edit form', () => {
     cy.wait('@detectDraft');
     cy.get('#jform_title').type('Temporary title');
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // The form waits for a pause in typing before the stored draft is removed.
     cy.get('#jform_title').clear();
+    cy.wait('@discardDraft').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE draft_id = '${draftIds[draftIds.length - 1]}'`))
       .then((rows) => expect(Number(rows[0].total)).to.equal(0));
