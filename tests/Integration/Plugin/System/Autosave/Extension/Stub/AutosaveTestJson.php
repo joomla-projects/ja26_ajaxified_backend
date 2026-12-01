@@ -1,6 +1,6 @@
 <?php
 
-namespace Joomla\Tests\Unit\Component\Autosave\Administrator\Stub;
+namespace Joomla\Tests\Integration\Plugin\System\Autosave\Extension\Stub;
 
 use Joomla\Input\Json;
 

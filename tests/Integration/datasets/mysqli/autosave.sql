@@ -1,4 +1,4 @@
--- Private autosave drafts.
+DROP TABLE IF EXISTS `#__autosave_drafts`;
 CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `draft_id` char(32) NOT NULL,
@@ -12,11 +12,11 @@ CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
   `saved` tinyint NOT NULL DEFAULT 0,
   `payload` mediumtext DEFAULT NULL,
   `payload_digest` char(64) DEFAULT NULL,
-  `created_at` datetime NOT NULL,
-  `updated_at` datetime NOT NULL,
-  `expires_at` datetime NOT NULL,
+  `created` datetime NOT NULL,
+  `modified` datetime NOT NULL,
+  `expires` datetime NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_autosave_draft_public` (`draft_id`),
   KEY `idx_autosave_draft_owner` (`owner_id`,`context`,`target_id`),
-  KEY `idx_autosave_draft_expiry` (`expires_at`)
+  KEY `idx_autosave_draft_expiry` (`expires`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 DEFAULT COLLATE=utf8mb4_unicode_ci;

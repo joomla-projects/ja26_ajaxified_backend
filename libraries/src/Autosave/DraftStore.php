@@ -116,7 +116,7 @@ final class DraftStore
             'scope'             => $descriptor['scope'],
             'excluded_fields'   => $descriptor['excluded_fields'],
             'baseline_revision' => $descriptor['revision'],
-            'created_at'        => $now->toSql(),
+            'created'           => $now->toSql(),
         ];
     }
 
@@ -141,7 +141,7 @@ final class DraftStore
             throw new AutosaveException('draft_not_found', 'The draft was not found.');
         }
 
-        if ($row['expires_at'] <= $now->toSql()) {
+        if ($row['expires'] <= $now->toSql()) {
             throw new AutosaveException('draft_expired', 'The draft has expired.');
         }
 
@@ -162,12 +162,12 @@ final class DraftStore
     {
         $instant = $now->toSql();
         $query   = $this->sameItem($binding)
-            ->select($this->db->quoteName(['draft_id', 'baseline_revision', 'updated_at', 'expires_at']))
+            ->select($this->db->quoteName(['draft_id', 'baseline_revision', 'modified', 'expires']))
             ->from($this->db->quoteName('#__autosave_drafts'))
-            ->where($this->db->quoteName('expires_at') . ' > :now')
+            ->where($this->db->quoteName('expires') . ' > :now')
             ->where($this->db->quoteName('saved') . ' = 0')
             ->where($this->db->quoteName('draft_id') . ' <> :draft')
-            ->order($this->db->quoteName('updated_at') . ' DESC, ' . $this->db->quoteName('draft_id'))
+            ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':now', $instant)
             ->bind(':draft', $binding['draft_id']);
 
@@ -196,7 +196,7 @@ final class DraftStore
             throw new AutosaveException('payload_too_large', 'The draft is too large. Ordinary saving remains available.');
         }
 
-        $deadline = $this->deadline(new Date($binding['created_at'], 'UTC'), self::ABSOLUTE_TTL);
+        $deadline = $this->deadline(new Date($binding['created'], 'UTC'), self::ABSOLUTE_TTL);
 
         if ($deadline <= $now->toSql()) {
             throw new AutosaveException('draft_expired', 'The draft has expired.');
@@ -206,8 +206,8 @@ final class DraftStore
             'client_revision' => $revision,
             'payload'         => $encoded,
             'payload_digest'  => hash('sha256', $encoded),
-            'updated_at'      => $now->toSql(),
-            'expires_at'      => min($this->deadline($now, self::IDLE_TTL), $deadline),
+            'modified'        => $now->toSql(),
+            'expires'         => min($this->deadline($now, self::IDLE_TTL), $deadline),
         ];
 
         // A second attempt follows only when another request of the same form stored the draft meanwhile.
@@ -216,7 +216,7 @@ final class DraftStore
             $query   = $this->update($binding, $values)
                 ->where($this->db->quoteName('saved') . ' = 0')
                 ->where($this->db->quoteName('client_revision') . ' < :revision')
-                ->where($this->db->quoteName('expires_at') . ' > :now')
+                ->where($this->db->quoteName('expires') . ' > :now')
                 ->bind(':revision', $revision, ParameterType::INTEGER)
                 ->bind(':now', $instant);
 
@@ -238,7 +238,7 @@ final class DraftStore
                 throw new AutosaveException('draft_retired', 'The form of this draft has been saved.');
             }
 
-            if ($row['expires_at'] <= $instant) {
+            if ($row['expires'] <= $instant) {
                 throw new AutosaveException('draft_expired', 'The draft has expired.');
             }
 
@@ -270,8 +270,8 @@ final class DraftStore
             'saved'          => 1,
             'payload'        => null,
             'payload_digest' => null,
-            'updated_at'     => $now->toSql(),
-            'expires_at'     => $this->deadline($now, self::SAVED_TTL),
+            'modified'       => $now->toSql(),
+            'expires'        => $this->deadline($now, self::SAVED_TTL),
         ];
 
         for ($attempt = 0; $attempt < 2; $attempt++) {
@@ -337,7 +337,7 @@ final class DraftStore
             ->select($this->db->quoteName('draft_id'))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
-            ->order($this->db->quoteName('updated_at') . ' DESC, ' . $this->db->quoteName('draft_id'))
+            ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':owner', $owner, ParameterType::INTEGER);
         $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS)->loadColumn();
 
@@ -461,7 +461,7 @@ final class DraftStore
             'baseline_revision' => $binding['baseline_revision'],
             'client_revision'   => 0,
             'saved'             => 0,
-            'created_at'        => $binding['created_at'],
+            'created'           => $binding['created'],
         ]);
 
         try {

@@ -63,10 +63,10 @@ final class Autosave extends PrivacyPlugin implements SubscriberInterface
         $db     = $this->getDatabase();
 
         $query = $db->createQuery()
-            ->select($db->quoteName(['draft_id', 'context', 'target_id', 'payload', 'created_at', 'updated_at', 'expires_at']))
+            ->select($db->quoteName(['draft_id', 'context', 'target_id', 'payload', 'created', 'modified', 'expires']))
             ->from($db->quoteName('#__autosave_drafts'))
             ->where($db->quoteName('owner_id') . ' = :id')
-            ->order($db->quoteName('updated_at') . ' ASC')
+            ->order($db->quoteName('modified') . ' ASC')
             ->bind(':id', $user->id, ParameterType::INTEGER);
 
         $items = $db->setQuery($query)->loadAssocList();

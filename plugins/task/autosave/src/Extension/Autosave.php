@@ -84,7 +84,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         $now   = (new Date('now', 'UTC'))->toSql();
         $query = $db->createQuery()
             ->delete($db->quoteName('#__autosave_drafts'))
-            ->where($db->quoteName('expires_at') . ' <= :now')
+            ->where($db->quoteName('expires') . ' <= :now')
             ->bind(':now', $now);
 
         try {

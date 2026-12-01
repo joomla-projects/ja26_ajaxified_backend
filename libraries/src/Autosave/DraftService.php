@@ -42,7 +42,7 @@ final class DraftService
      * @var    string[]
      * @since  __DEPLOY_VERSION__
      */
-    private const PENDING_FIELDS = ['draft_id', 'owner_id', 'context', 'target_id', 'scope', 'excluded_fields', 'baseline_revision', 'created_at'];
+    private const PENDING_FIELDS = ['draft_id', 'owner_id', 'context', 'target_id', 'scope', 'excluded_fields', 'baseline_revision', 'created'];
 
     /**
      * How long the user state keeps the draft of a shown form, in seconds.
@@ -87,7 +87,7 @@ final class DraftService
             $cutoff  = (new Date('@' . ($now->getTimestamp() - self::PENDING_TTL), 'UTC'))->toSql();
             $pending = array_filter(
                 $this->pendingDrafts($application->getUserState(self::PENDING)),
-                static fn (array $draft): bool => $draft['owner_id'] === $binding['owner_id'] && $draft['created_at'] > $cutoff
+                static fn (array $draft): bool => $draft['owner_id'] === $binding['owner_id'] && $draft['created'] > $cutoff
             );
 
             $pending[$binding['draft_id']] = $binding;
@@ -171,7 +171,7 @@ final class DraftService
             $row     = $this->store->preserve($binding, $request['client_revision'], $payload, $now);
             $this->store->prune($row);
 
-            return ['updated_at' => $row['updated_at']];
+            return ['modified' => $row['modified']];
         }
 
         if ($operation === 'detect') {

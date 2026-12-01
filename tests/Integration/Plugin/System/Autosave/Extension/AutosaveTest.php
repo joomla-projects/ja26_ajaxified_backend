@@ -24,7 +24,7 @@ use Joomla\Registry\Registry;
 use Joomla\Session\SessionInterface;
 use Joomla\Tests\Integration\IntegrationTestCase;
 use Joomla\Tests\Integration\Libraries\Cms\Autosave\DraftDatabaseFixture;
-use Joomla\Tests\Unit\Component\Autosave\Administrator\Stub\AutosaveTestInput;
+use Joomla\Tests\Integration\Plugin\System\Autosave\Extension\Stub\AutosaveTestInput;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\DraftRowFixture;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\Stub\ResolverTestCapableComponent;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -130,19 +130,29 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $this->assertSame($status, $headers['status']);
     }
 
+    public function testComAjaxRefusesAUserWhoIsNotLoggedInBeforeTheEndpoint(): void
+    {
+        // The administrator answers a request of an expired session with an error that names no code, as the
+        // endpoint never runs. The script reports such an error as an expired session.
+        [$body] = $this->request('draft.detect', ['draft_id' => $this->draftId], ['guest' => true, 'owner' => 0]);
+
+        $this->assertSame(0, $this->loads);
+        $this->assertFalse($body['success']);
+        $this->assertNull($body['data']);
+    }
+
     public static function transportFailures(): array
     {
         return [
-            'guest through native attribute' => [['guest' => true, 'owner' => 0], 'authentication_required', 401],
-            'frontend'                       => [['client' => 0], 'authentication_required', 401],
-            'backend denied'                 => [['backend' => false], 'forbidden', 403],
-            'method'                         => [['method' => 'GET'], 'invalid_token', 403],
-            'invalid token'                  => [['validToken' => false], 'invalid_token', 403],
-            'unknown task'                   => [['task' => 'draft.resume'], 'invalid_request', 400],
-            'native save'                    => [['task' => 'article.save'], 'invalid_request', 400],
-            'malformed'                      => [['raw' => '{"draft_id":'], 'invalid_request', 400],
-            'depth'                          => [['raw' => str_repeat('{"nested":', 33) . '0' . str_repeat('}', 33)], 'invalid_request', 400],
-            'scalar root'                    => [['raw' => 'true'], 'invalid_request', 400],
+            'frontend'       => [['client' => 0], 'authentication_required', 401],
+            'backend denied' => [['backend' => false], 'forbidden', 403],
+            'method'         => [['method' => 'GET'], 'invalid_token', 403],
+            'invalid token'  => [['validToken' => false], 'invalid_token', 403],
+            'unknown task'   => [['task' => 'draft.resume'], 'invalid_request', 400],
+            'native save'    => [['task' => 'article.save'], 'invalid_request', 400],
+            'malformed'      => [['raw' => '{"draft_id":'], 'invalid_request', 400],
+            'depth'          => [['raw' => str_repeat('{"nested":', 33) . '0' . str_repeat('}', 33)], 'invalid_request', 400],
+            'scalar root'    => [['raw' => 'true'], 'invalid_request', 400],
         ];
     }
 
@@ -160,7 +170,7 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $source  = $this->stored(7, 'Earlier')['draft_id'];
         [$saved] = $this->request('draft.preserve', ['draft_id' => $source, 'client_revision' => 2, 'payload' => [['jform[title]', 'Private selected value']]]);
         $this->assertTrue($saved['success']);
-        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $saved['data']['updated_at']);
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $saved['data']['modified']);
         [$read] = $this->request('draft.read', ['draft_id' => $this->draftId, 'source_id' => $source]);
         $this->assertTrue($read['success']);
         $this->assertSame([['jform[title]', 'Private selected value']], $read['data']['payload']);
@@ -272,7 +282,12 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $body = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
         $this->assertSame(['success', 'message', 'messages', 'data'], array_keys($body));
         $this->assertNull($body['messages']);
-        $this->assertSame('no-store', $headers['Cache-Control']);
+
+        // A request that com_ajax refuses never reaches the endpoint.
+        if ($body['data'] !== null) {
+            $this->assertSame('no-store', $headers['Cache-Control']);
+        }
+
         return [$body, $headers];
     }
 }

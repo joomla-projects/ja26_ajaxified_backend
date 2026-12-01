@@ -196,8 +196,9 @@ const mountDraftForm = (form, configuration) => {
     const key = JSON.stringify(read());
     if (key === last) return;
     last = key;
-    // Values that are back to how the form opened, before anything was kept, need no autosave.
-    if (!continued && !runtime.lastPreserved && !runtime.pending && key === JSON.stringify(initial)) return;
+    // Values that are back to how the form opened, before anything was kept, need no autosave. An autosave that
+    // runs may keep values, so its draft is removed once it ends.
+    if (!continued && !runtime.lastPreserved && !runtime.inFlight && !runtime.pending && key === JSON.stringify(initial)) return;
     runtime.changed();
   };
   disposers.push(watch(form, check));
@@ -328,8 +329,8 @@ const mountDraftForm = (form, configuration) => {
       element.hidden = !messages.has(element.dataset.draftAlertMessage);
     });
     alert.querySelectorAll('[data-draft-latest]').forEach((time) => {
-      time.dateTime = latest.updated_at;
-      time.textContent = latest.updated_label;
+      time.dateTime = latest.modified;
+      time.textContent = latest.modified_label;
     });
   };
 
@@ -361,9 +362,9 @@ const mountDraftForm = (form, configuration) => {
       ui,
       entries: candidates.map((candidate) => ({
         id: candidate.draft_id,
-        updated: candidate.updated_at,
-        updatedLabel: candidate.updated_label,
-        expires: candidate.expires_at,
+        updated: candidate.modified,
+        updatedLabel: candidate.modified_label,
+        expires: candidate.expires,
         expiresLabel: candidate.expires_label,
       })),
       actions: { compare, restore, discard: (id) => runtime.discard(id) },

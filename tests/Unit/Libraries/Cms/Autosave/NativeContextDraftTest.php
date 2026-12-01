@@ -6,7 +6,7 @@
  * @license GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\Tests\Unit\Component\Autosave\Administrator;
+namespace Joomla\Tests\Unit\Libraries\Cms\Autosave;
 
 use Joomla\CMS\Application\CMSApplication;
 use Joomla\CMS\Autosave\AutosaveException;
@@ -19,7 +19,6 @@ use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
 use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
 use Joomla\Input\Input;
-use Joomla\Tests\Unit\Libraries\Cms\Autosave\DraftRowFixture;
 use Joomla\Tests\Unit\UnitTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 

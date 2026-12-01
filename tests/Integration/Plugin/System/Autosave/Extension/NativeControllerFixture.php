@@ -6,7 +6,7 @@
  * @license   GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\Tests\Integration\Component\Autosave\Administrator;
+namespace Joomla\Tests\Integration\Plugin\System\Autosave\Extension;
 
 use Joomla\CMS\Application\CMSApplication;
 use Joomla\CMS\Factory;

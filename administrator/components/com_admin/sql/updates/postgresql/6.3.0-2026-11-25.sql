@@ -1,4 +1,7 @@
--- Private autosave drafts.
+--
+-- Table structure for table "#__autosave_drafts"
+--
+
 CREATE TABLE IF NOT EXISTS "#__autosave_drafts" (
   "id" bigserial NOT NULL,
   "draft_id" char(32) NOT NULL,
@@ -12,14 +15,14 @@ CREATE TABLE IF NOT EXISTS "#__autosave_drafts" (
   "saved" smallint NOT NULL DEFAULT 0,
   "payload" text DEFAULT NULL,
   "payload_digest" char(64) DEFAULT NULL,
-  "created_at" timestamp without time zone NOT NULL,
-  "updated_at" timestamp without time zone NOT NULL,
-  "expires_at" timestamp without time zone NOT NULL,
+  "created" timestamp without time zone NOT NULL,
+  "modified" timestamp without time zone NOT NULL,
+  "expires" timestamp without time zone NOT NULL,
   PRIMARY KEY ("id"),
   CONSTRAINT "#__autosave_drafts_idx_draft_id" UNIQUE ("draft_id")
 );
 CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_owner_id" ON "#__autosave_drafts" ("owner_id","context","target_id");
-CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_expires_at" ON "#__autosave_drafts" ("expires_at");
+CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_expires" ON "#__autosave_drafts" ("expires");
 
 INSERT INTO "#__extensions" ("package_id", "name", "type", "element", "folder", "client_id", "enabled", "access", "protected", "locked", "manifest_cache", "params", "custom_data", "ordering", "state")
 SELECT 0, 'plg_system_autosave', 'plugin', 'autosave', 'system', 0, 1, 1, 0, 1, '', '{}', '', 10, 0

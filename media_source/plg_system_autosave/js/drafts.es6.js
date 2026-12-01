@@ -162,7 +162,10 @@ export default class DraftRuntime {
       });
       const body = await response.json();
       if (!response.ok || body.success !== true) {
-        throw Object.assign(new Error('Draft request failed'), { code: body.data?.code || 'service_unavailable' });
+        // The endpoint names each error it reports. An error without a name is com_ajax refusing a user who is
+        // not logged in, e.g. after the session expired, before the endpoint runs.
+        const refused = response.ok && body.success === false && !body.data;
+        throw Object.assign(new Error('Draft request failed'), { code: body.data?.code || (refused ? 'authentication_required' : 'service_unavailable') });
       }
       if (this.destroyed) throw new DOMException('Disposed form', 'AbortError');
       return body.data;
@@ -209,7 +212,7 @@ export default class DraftRuntime {
         const result = await (undone ? this.discard(this.binding.draftId) : this.request('preserve', snapshot));
         if (this.destroyed || epoch !== this.epoch) return false;
         this.failed = null;
-        this.lastPreserved = undone ? null : result.updated_at;
+        this.lastPreserved = undone ? null : result.modified;
         this.acknowledged = undone ? null : snapshot.payload;
         this.status(this.pending ? 'dirty' : (undone ? 'clean' : 'preserved'));
         return !undone;

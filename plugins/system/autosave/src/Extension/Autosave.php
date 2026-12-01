@@ -18,13 +18,13 @@ use Joomla\CMS\Autosave\DraftView;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Event\Application\AfterDispatchEvent;
-use Joomla\CMS\Event\Model;
+use Joomla\CMS\Event\Model\AfterSaveEvent;
+use Joomla\CMS\Event\Model\PrepareFormEvent;
 use Joomla\CMS\Event\Plugin\AjaxEvent;
 use Joomla\CMS\Event\User\AfterDeleteEvent;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\Text;
-use Joomla\CMS\Plugin\Attribute\AllowUnauthorizedAdministratorAccess;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\Table\Table;
@@ -121,13 +121,13 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Keep the edit form that the edit layout of this request displays.
      *
-     * @param   Model\PrepareFormEvent  $event  The event instance.
+     * @param   PrepareFormEvent  $event  The event instance.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function onContentPrepareForm(Model\PrepareFormEvent $event): void
+    public function onContentPrepareForm(PrepareFormEvent $event): void
     {
         $app = $this->getApplication();
 
@@ -225,13 +225,13 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Clear the drafts of a content item after it is saved.
      *
-     * @param   Model\AfterSaveEvent  $event  The event instance.
+     * @param   AfterSaveEvent  $event  The event instance.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function onContentAfterSave(Model\AfterSaveEvent $event): void
+    public function onContentAfterSave(AfterSaveEvent $event): void
     {
         $this->reconcileSave($event);
     }
@@ -239,13 +239,13 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Clear the drafts of an extension item, e.g. a module, after it is saved.
      *
-     * @param   Model\AfterSaveEvent  $event  The event instance.
+     * @param   AfterSaveEvent  $event  The event instance.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function onExtensionAfterSave(Model\AfterSaveEvent $event): void
+    public function onExtensionAfterSave(AfterSaveEvent $event): void
     {
         $this->reconcileSave($event);
     }
@@ -253,13 +253,13 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Clear the drafts of a user group after it is saved.
      *
-     * @param   Model\AfterSaveEvent  $event  The event instance.
+     * @param   AfterSaveEvent  $event  The event instance.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function onUserAfterSaveGroup(Model\AfterSaveEvent $event): void
+    public function onUserAfterSaveGroup(AfterSaveEvent $event): void
     {
         $this->reconcileSave($event);
     }
@@ -285,7 +285,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Execute one draft operation of the com_ajax endpoint.
      *
-     * The plugin checks authentication itself, so that an expired session gets a JSON answer, not a login page.
+     * In the administrator, com_ajax refuses a user who is not logged in before this event, e.g. after the session
+     * expired. The plugin also checks the client and the user, as com_ajax of the site does not.
      *
      * @param   AjaxEvent  $event  The event instance.
      *
@@ -293,7 +294,6 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
      *
      * @since   __DEPLOY_VERSION__
      */
-    #[AllowUnauthorizedAdministratorAccess]
     public function onAjaxAutosave(AjaxEvent $event): void
     {
         $app   = $this->getApplication();
@@ -345,13 +345,13 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     /**
      * Clear the user's drafts of the item that the native model saved. A failure never changes the native save.
      *
-     * @param   Model\AfterSaveEvent  $event  The event instance.
+     * @param   AfterSaveEvent  $event  The event instance.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function reconcileSave(Model\AfterSaveEvent $event): void
+    private function reconcileSave(AfterSaveEvent $event): void
     {
         $app = $this->getApplication();
 
@@ -455,17 +455,17 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
      */
     private function formatResult(array $result): array
     {
-        if (isset($result['updated_at'])) {
-            $result['updated_at'] = (new Date($result['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z');
+        if (isset($result['modified'])) {
+            $result['modified'] = (new Date($result['modified'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z');
         }
 
         // The listed drafts show their dates as Versions shows the dates of versions, in the user's time zone.
         foreach ($result['candidates'] ?? [] as $index => $draft) {
             $result['candidates'][$index] = [
-                'updated_label' => HTMLHelper::_('date', $draft['updated_at'], Text::_('DATE_FORMAT_LC6')),
-                'expires_label' => HTMLHelper::_('date', $draft['expires_at'], Text::_('DATE_FORMAT_LC6')),
-                'updated_at'    => (new Date($draft['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
-                'expires_at'    => (new Date($draft['expires_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+                'modified_label' => HTMLHelper::_('date', $draft['modified'], Text::_('DATE_FORMAT_LC6')),
+                'expires_label'  => HTMLHelper::_('date', $draft['expires'], Text::_('DATE_FORMAT_LC6')),
+                'modified'       => (new Date($draft['modified'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+                'expires'        => (new Date($draft['expires'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
             ] + $draft;
         }
 
