@@ -5,7 +5,7 @@
 import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
 import DraftRuntime from './drafts.es6.js';
-import { capture, watch } from './form-state.es6.js';
+import { capture, editorContents, watch } from './form-state.es6.js';
 import { compareDraft, restoreDraft } from './draft-compare.es6.js';
 import {
   errorMessage, fromTemplate, messageArea, openDrafts,
@@ -87,51 +87,65 @@ const keptDraft = (configuration) => {
  *
  * @param {HTMLFormElement} form           The edit form.
  * @param {Object}          configuration  The form configuration.
- * @param {Object}          editors        The Joomla editor API.
- *
- * @returns {Function} Stops autosaving the form.
  */
-export default function mountDraftForm(form, configuration, editors = JoomlaEditor) {
+const mountDraftForm = (form, configuration) => {
+  const editors = JoomlaEditor;
   const ui = form.ownerDocument.getElementById(configuration.statusId);
-  if (!ui?.matches('[data-draft-ui]')) return () => {};
+  if (!ui?.matches('[data-draft-ui]')) return;
   // The status is in the page toolbar, or with the controls on a page without the toolbar.
   const bar = form.ownerDocument.getElementById(`${configuration.statusId}-status`);
   const nodes = (selector) => Array.from(new Set([...ui.querySelectorAll(selector), ...(bar ? bar.querySelectorAll(selector) : [])]));
   const node = (selector) => nodes(selector)[0];
-  const feedback = node('[data-draft-feedback]');
   const disposers = [];
   let destroyed = false;
-  let announced = null;
   let kept = false;
+  let problem = null;
+  let recovery = null;
+  let recover = () => {};
+  // Whether the drafts of other tabs or visits could not be detected yet.
+  let undetected = false;
+
+  /**
+   * Report a state that needs attention once, as Joomla reports a problem: a warning in the system message area,
+   * which is announced. Routine autosaves are silent. A problem that is over, e.g. once the server can be reached
+   * again, is no longer reported.
+   */
+  const report = (state, code) => {
+    // An autosave or a detection that runs does not end a problem; its result does.
+    if (['detecting', 'dirty', 'preserving'].includes(state)) return;
+    const key = ['offline', 'conflict', 'unavailable'].includes(state) && code !== 'disposed_form' ? `${state} ${code}` : null;
+    if (problem?.key === key) return;
+    if (problem?.alert?.isConnected) problem.alert.close();
+    problem = null;
+    if (!key) return;
+    let text = errorMessage(code, 'UNAVAILABLE');
+    if (state === 'offline') text = Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_OFFLINE');
+    if (state === 'conflict') text = errorMessage('base_revision_conflict');
+    const area = messageArea(ui);
+    Joomla.renderMessages({ warning: [text] }, area, true);
+    problem = { key, alert: area.lastElementChild };
+  };
 
   const render = ({ state, code }) => {
     if (state === 'preserved' && configuration.creating && !kept) {
       kept = true;
       keep(configuration);
     }
-    nodes('[data-draft-error]').forEach((element) => {
-      element.hidden = !element.dataset.draftError.split(' ').includes(code);
-    });
     nodes('[data-draft-state]').forEach((element) => {
       element.hidden = element.dataset.draftState !== state;
     });
     node('[data-draft-status]').setAttribute('aria-busy', String(['detecting', 'dirty', 'preserving'].includes(state)));
-    feedback.hidden = Array.from(feedback.children).every((element) => element.hidden);
-    node('[data-draft-action="retry"]').hidden = state !== 'offline';
-    // Routine autosaves are silent; a state that needs attention is announced once.
-    const problem = ['offline', 'conflict', 'unavailable', 'discarded'].includes(state) && code !== 'disposed_form';
-    const announcer = node('[data-draft-announce]');
-    if (problem && announced !== state) {
-      announcer.textContent = nodes(`[data-draft-state="${state}"]`)[0]?.textContent.trim() || '';
-    } else if (!problem) {
-      announcer.textContent = '';
-    }
-    announced = problem ? state : null;
+    report(state, code);
+    // A server that cannot be reached is tried again after the interval, and no more often.
+    clearTimeout(recovery);
+    if (state === 'offline') recovery = setTimeout(() => recover(), configuration.interval);
+    // An autosave that reached the server also detects the drafts that could not be detected before.
+    else if (state === 'preserved' && undetected) recover();
   };
 
   if (!configuration.available) {
     render({ state: 'unavailable', code: configuration.errorCode });
-    return () => {};
+    return;
   }
 
   const listen = (target, event, callback, options) => {
@@ -143,50 +157,74 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
   // reload task shows, or the draft of a save that failed. The handed draft is discarded once this form keeps the values.
   const handed = takeOver(configuration);
   const source = configuration.unsaved ? handed?.draftId ?? null : null;
+  // This form continues the work of that draft, so its values are unsaved. The native form keeps showing the
+  // session data until it is saved or closed, also when the page is reloaded; the work done since is then in the
+  // draft of the previous page, which the form offers like any other draft.
+  const continued = source !== null;
   const read = () => capture(form, editors);
-  // The form as rendered. A form that shows session data, after a failed save or a restore, is already unsaved.
+  // The form as rendered.
   let initial = read();
   let last = JSON.stringify(initial);
   const runtime = new DraftRuntime({
     binding: { ...configuration, keptDraft: keptDraft(configuration) },
     capture: read,
-    baseline: () => (configuration.unsaved ? null : initial),
+    baseline: () => {
+      settleEditors();
+      return continued ? null : initial;
+    },
     onState: render,
   });
 
   /**
-   * Editors rewrite their content when they start. Until the user works in an editor,
-   * a difference only in editor content is the editor starting, not unsaved work.
+   * Editors rewrite their content when they start, e.g. an empty editor reports nothing where its textarea
+   * held whitespace. The content an editor first reports is the content the form opened with, unless the
+   * user already works in that editor.
    */
-  const editorNames = () => new Set(Object.values(editors?.instances || {})
-    .map((editor) => form.ownerDocument.getElementById(editor.getId()))
-    .filter((element) => element?.form === form && element.name)
-    .map((element) => element.name));
-  const withoutEditors = (pairs, names) => JSON.stringify(pairs.filter(([name]) => !names.has(name)));
+  const started = new Set();
+  const settleEditors = () => {
+    const active = editors?.getActive?.()?.getId?.();
+    editorContents(form, editors).forEach((content, name) => {
+      if (started.has(name)) return;
+      started.add(name);
+      if (continued || form.elements.namedItem(name)?.id === active) return;
+      initial = initial.map(([field, value]) => [field, field === name ? content : value]);
+    });
+  };
   const check = () => {
     if (destroyed) return;
-    let values;
-    try {
-      values = read();
-    } catch (error) {
-      runtime.blocked = true;
-      runtime.stopTimers();
-      runtime.status('unavailable', 'unsupported_controls');
-      return;
-    }
-    const key = JSON.stringify(values);
+    settleEditors();
+    const key = JSON.stringify(read());
     if (key === last) return;
-    const names = editorNames();
-    if (!configuration.unsaved && !runtime.lastPreserved && !editors?.getActive?.()
-      && withoutEditors(values, names) === withoutEditors(initial, names)) {
-      initial = values;
-      last = key;
-      return;
-    }
     last = key;
+    // Values that are back to how the form opened, before anything was kept, need no autosave.
+    if (!continued && !runtime.lastPreserved && !runtime.pending && key === JSON.stringify(initial)) return;
     runtime.changed();
   };
   disposers.push(watch(form, check));
+
+  // A hidden page can be frozen or closed without notice, so its changes are autosaved at once.
+  listen(form.ownerDocument, 'visibilitychange', () => {
+    if (form.ownerDocument.visibilityState === 'hidden') {
+      check();
+      runtime.hide();
+    } else {
+      runtime.show();
+    }
+  });
+
+  // The editor API announces no start of an editor, so the form looks for its started editors while it opens.
+  const formEditors = () => Object.values(editors?.instances || {})
+    .map((editor) => form.ownerDocument.getElementById(editor.getId()))
+    .filter((element) => element?.form === form && element.name);
+  let editorChecks = 0;
+  const awaitEditors = () => {
+    if (destroyed) return;
+    settleEditors();
+    editorChecks += 1;
+    const waiting = !formEditors().length || formEditors().some((element) => !started.has(element.name));
+    if (waiting && editorChecks < 50) setTimeout(awaitEditors, 200);
+  };
+  awaitEditors();
 
   // Joomla.submitform produces a native submit event. The save closes this draft, which the request names.
   const removeMetadata = () => form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
@@ -214,9 +252,9 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
   // The drafts of this item from other tabs or visits, newest first.
   let candidates = [];
   let alert = null;
-  // The alert offers drafts when an item is opened. A form that already shows unsaved values from the
-  // session, after a restore, a failed save or a reload of such a page, is that work, so it offers none.
-  let dismissed = configuration.unsaved === true;
+  // The alert offers drafts when an item is opened. A form that continues a restored draft, or the draft of
+  // a save that failed, is that work, so it offers none.
+  let dismissed = continued;
   let dialog = null;
   // The actions of the alert buttons, keyed by data-draft-action.
   const alertActions = {};
@@ -296,7 +334,14 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
   };
 
   const refresh = async () => {
-    const result = await runtime.candidates();
+    let result;
+    try {
+      result = await runtime.candidates();
+      undetected = false;
+    } catch (error) {
+      undetected = true;
+      throw error;
+    }
     if (destroyed) return;
     candidates = result.candidates.filter((candidate) => candidate.draft_id !== source);
     showAlert();
@@ -337,7 +382,7 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARDED')] }, undefined, true);
     } catch (error) {
       if (destroyed || error.name === 'AbortError') return;
-      Joomla.renderMessages({ error: [errorMessage(ui, error.code)] }, undefined, true);
+      Joomla.renderMessages({ error: [errorMessage(error.code)] }, undefined, true);
       // Show the drafts that are left.
       refresh().catch(() => {});
     } finally {
@@ -345,23 +390,23 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
     }
   };
 
-  const onRetry = async (event) => {
-    const button = event.target.closest('[data-draft-action="retry"]');
-    if (!button || button.disabled) return;
-    button.disabled = true;
-    try {
-      if (runtime.failed || runtime.pending) await runtime.retry();
-      else await refresh();
-    } catch (error) {
-      // Retry and detection show their own status.
-    } finally {
-      if (!destroyed) button.disabled = false;
+  // A failed autosave, or the detection of drafts, is tried again without the user: after the interval and when the
+  // browser is back online. A failure that the server reported, e.g. an expired session, is not tried again.
+  recover = () => {
+    if (destroyed) return;
+    if (runtime.submitting) {
+      if (runtime.state === 'offline') recovery = setTimeout(() => recover(), configuration.interval);
+    } else if (runtime.state === 'offline' && runtime.failed) {
+      runtime.retry();
+    } else if (undetected) {
+      refresh().catch(() => {
+        // Detection shows its own status.
+      });
     }
   };
-  listen(ui, 'click', onRetry);
-  if (bar && !ui.contains(bar)) listen(bar, 'click', onRetry);
+  listen(globalThis.window, 'online', () => recover());
 
-  if (configuration.unsaved) {
+  if (continued) {
     runtime.changed();
   }
 
@@ -385,6 +430,7 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
 
   const dispose = () => {
     if (destroyed) return;
+    // Also stops a recovery that is waiting.
     render({ state: 'unavailable', code: 'disposed_form' });
     removeMetadata();
     nodes('[data-draft-action]').forEach((button) => { button.disabled = true; });
@@ -404,9 +450,7 @@ export default function mountDraftForm(form, configuration, editors = JoomlaEdit
     }
     dispose();
   });
-
-  return dispose;
-}
+};
 
 /**
  * Mount autosave on the edit form of the page. Every core edit layout names its form adminForm.

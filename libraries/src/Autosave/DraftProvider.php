@@ -11,13 +11,14 @@ namespace Joomla\CMS\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Application\CMSWebApplicationInterface;
+use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Filter\InputFilter;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
+use Joomla\CMS\MVC\Factory\MVCFactoryServiceInterface;
 use Joomla\CMS\MVC\Model\AdminModel;
 use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
-use Joomla\Registry\Registry;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -26,8 +27,10 @@ use Joomla\Registry\Registry;
 /**
  * Describes the drafts of an item that an AdminModel saves to a table, e.g. an article.
  *
- * Access follows FormController: an existing item can be drafted only while the controller holds its ID
- * for editing, which FormController::edit() does after allowEdit() and the checkout succeeded.
+ * Access follows FormController: the form of an existing item is shown only while the controller holds its ID
+ * for editing, which FormController::edit() does after allowEdit() and the checkout succeeded. Like a native save,
+ * the later requests of the form do not need the ID to be held, so closing the item in another tab does not
+ * stop them.
  *
  * @since  __DEPLOY_VERSION__
  */
@@ -62,15 +65,35 @@ final class DraftProvider
     }
 
     /**
-     * Get the draft context, e.g. com_content.article.
+     * Get the provider of a context, e.g. com_content.article, that an enabled component declares.
      *
-     * @return  string
+     * @param   CMSApplicationInterface  $application  The current application.
+     * @param   string                   $context      The context.
+     *
+     * @return  self
+     *
+     * @throws  AutosaveException  When no enabled component declares the context.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function getContext(): string
+    public static function resolve(CMSApplicationInterface $application, string $context): self
     {
-        return $this->context;
+        $option = strstr($context, '.', true);
+
+        try {
+            $component = $option && ComponentHelper::isEnabled($option) ? $application->bootComponent($option) : null;
+            $contexts  = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
+        } catch (\Throwable) {
+            $component = null;
+        }
+
+        if (!$component instanceof MVCFactoryServiceInterface || !\is_array($contexts[$context] ?? null)) {
+            throw new AutosaveException('unsupported_context', 'The Autosave context is not supported.');
+        }
+
+        $scope = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
+
+        return new self($context, $scope, $component->getMVCFactory(), $application);
     }
 
     /**
@@ -95,9 +118,9 @@ final class DraftProvider
         $target = empty($item->$key) ? null : (string) $item->$key;
         $scope  = [];
 
-        $this->authorise($user, $target, $this->application instanceof CMSWebApplicationInterface ? $this->application->getUserState($this->editKey()) : []);
+        $this->authorise($user, $target);
 
-        // A saved item is identified by its ID; a new item by where it belongs, e.g. the extension of a category.
+        // A saved item is identified by its ID; a new item by where it belongs, e.g. the workflow of a transition.
         if ($target === null) {
             $input = $this->application->getInput();
 
@@ -110,11 +133,10 @@ final class DraftProvider
     }
 
     /**
-     * Describe the saved item of a stored draft again and recheck access.
+     * Describe the saved item of a draft again, for a later request of its form.
      *
-     * @param   array{context: string, target_id: ?string, scope: array}  $binding    The native item identity and scope.
-     * @param   User                                                      $user       The current user.
-     * @param   Registry|null                                             $userState  The user state read before the request closed the session.
+     * @param   array{target_id: ?string, scope: array}  $binding  The draft of an item of this context.
+     * @param   User                                     $user     The current user, the owner of the draft.
      *
      * @return  array{context: string, target: ?string, scope: array, revision: ?string}
      *
@@ -122,31 +144,23 @@ final class DraftProvider
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function read(array $binding, User $user, ?Registry $userState = null): array
+    public function read(array $binding, User $user): array
     {
-        if ($binding['context'] !== $this->context) {
-            throw new AutosaveException('scope_conflict', 'The draft context changed.');
-        }
-
         $target = $binding['target_id'];
 
-        if ($target !== null && (!\is_string($target) || preg_match('/^[1-9][0-9]*$/D', $target) !== 1 || (int) $target > 4294967295)) {
-            throw new AutosaveException('invalid_target', 'The native record identity is invalid.');
-        }
-
-        if ($userState !== null) {
-            $held = $userState->get($this->editKey());
-        } else {
-            $held = $this->application instanceof CMSWebApplicationInterface ? $this->application->getUserState($this->editKey()) : [];
-        }
-
-        $this->authorise($user, $target, $held);
+        $this->authorise($user);
 
         return $this->descriptor($this->table(), $target, $target === null ? $binding['scope'] : [], $user);
     }
 
     /**
      * Get the table of the item from its model, as FormController::getModel() creates it.
+     *
+     * @return  Table
+     *
+     * @throws  AutosaveException  When the context has no AdminModel with a table.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function table(): Table
     {
@@ -170,6 +184,17 @@ final class DraftProvider
      *
      * Every save through the model writes the row, so the revision changes whenever the item is saved,
      * also when only its tags or custom fields changed.
+     *
+     * @param   Table        $table   The table of the item.
+     * @param   string|null  $target  The item ID, or null for a new item.
+     * @param   array        $scope   Where a new item belongs.
+     * @param   User         $user    The current user.
+     *
+     * @return  array{context: string, target: ?string, scope: array, revision: ?string}
+     *
+     * @throws  AutosaveException  When the item is missing or checked out by another user.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function descriptor(Table $table, ?string $target, array $scope, User $user): array
     {
@@ -209,27 +234,43 @@ final class DraftProvider
     }
 
     /**
-     * Check access as BaseController::checkEditId() does for the edit layout.
+     * Check that the user may keep drafts, and that the item of a displayed form is held for editing, as
+     * BaseController::checkEditId() checks it for the edit layout.
      *
      * A new item has no ID to hold, so like its native form it is not checked before FormController saves it.
      *
      * @param   User         $user    The user.
-     * @param   string|null  $target  The item ID, or null for a new item.
-     * @param   mixed        $held    The IDs that the controller holds for editing.
+     * @param   string|null  $target  The ID of the item whose form is displayed, or null.
+     *
+     * @return  void
+     *
+     * @throws  AutosaveException  When the user may not edit the item.
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    private function authorise(User $user, ?string $target, mixed $held): void
+    private function authorise(User $user, ?string $target = null): void
     {
         if ((int) $user->id <= 0 || $user->guest) {
             throw new AutosaveException('forbidden', 'Native component access is denied.');
         }
 
-        if ($target !== null && !\in_array((int) $target, array_map('intval', (array) $held), true)) {
+        if ($target === null) {
+            return;
+        }
+
+        $held = $this->application instanceof CMSWebApplicationInterface ? $this->application->getUserState($this->editKey()) : [];
+
+        if (!\in_array((int) $target, array_map('intval', (array) $held), true)) {
             throw new AutosaveException('forbidden', 'The item is not open for editing.');
         }
     }
 
     /**
      * Get the user state key under which FormController holds the edited IDs, e.g. com_content.edit.article.id.
+     *
+     * @return  string
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function editKey(): string
     {

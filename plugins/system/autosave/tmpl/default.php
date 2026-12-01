@@ -19,18 +19,12 @@ use Joomla\CMS\Toolbar\ToolbarFactoryInterface;
 
 $alertId = DraftView::CONTROLS_ID . '-alert-message';
 
-// The status is shown in the page toolbar; a page without one, e.g. a modal edit layout, shows it here.
-$statusInline ??= true;
-// Errors that the user can act on. When autosave cannot start or reach the server, the status line says so.
-$errors = [
-    'authentication_required invalid_token' => 'AUTH',
-    'forbidden'                             => 'ACCESS',
-    'checkout_conflict'                     => 'CHECKOUT',
-    'base_revision_conflict'                => 'BASE',
-    'unsupported_controls'                  => 'CONTROLS',
-    'draft_not_found target_not_found draft_expired draft_retired' => 'EXPIRED',
-    'payload_too_large'                     => 'SIZE',
-];
+/**
+ * Layout variables
+ * -----------------
+ * @var   bool  $statusInline  Whether the status is shown here, on a page without the toolbar, e.g. a modal edit layout.
+ */
+
 $escape = static fn (string $key): string => htmlspecialchars(Text::_($key), ENT_QUOTES, 'UTF-8');
 
 // The list of the dialog is its own form, so its checkboxes and toolbar buttons never refer to the edit form.
@@ -76,13 +70,6 @@ $detailToolbar->basicButton('draft-restore-shown', 'PLG_SYSTEM_AUTOSAVE_ACTION_R
             <?php include PluginHelper::getLayoutPath('system', 'autosave', 'status'); ?>
         </div>
     <?php endif; ?>
-    <div class="alert alert-warning mb-3" data-draft-feedback role="alert" hidden>
-        <?php foreach ($errors as $codes => $key) : ?>
-            <p class="mb-0" data-draft-error="<?php echo $codes; ?>" hidden>
-                <?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_' . $key); ?>
-            </p>
-        <?php endforeach; ?>
-    </div>
     <?php /* The alerts are shown in the system message area like its messages: the type icon, the message, and the buttons below it. */ ?>
     <template data-draft-alert-template>
         <joomla-alert type="info" dismiss close-text="<?php echo $escape('JCLOSE'); ?>" data-draft-alert>

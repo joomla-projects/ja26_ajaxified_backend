@@ -13,6 +13,7 @@ use Joomla\CMS\Date\Date;
 use Joomla\Database\DatabaseInterface;
 use Joomla\Database\Exception\ExecutionFailureException;
 use Joomla\Database\ParameterType;
+use Joomla\Database\QueryInterface;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -36,12 +37,12 @@ final class DraftStore
     public const MAX_OWNER_ROWS = 64;
 
     /**
-     * The FormController tasks that save an item, e.g. article.apply.
+     * The tasks that FormController registers for save(), e.g. article.apply.
      *
      * @var    string[]
      * @since  __DEPLOY_VERSION__
      */
-    public const SAVE_TASKS = ['apply', 'save', 'save2new', 'save2copy', 'save2menu', 'save2menulist', 'save2menublog', 'editAssociations'];
+    public const SAVE_TASKS = ['apply', 'save', 'save2menu', 'save2new', 'save2copy', 'editAssociations'];
 
     /**
      * The largest draft, in bytes.
@@ -241,8 +242,9 @@ final class DraftStore
                 throw new AutosaveException('draft_expired', 'The draft has expired.');
             }
 
-            // A repeated request, e.g. after a timeout, is acknowledged once more.
-            if ($row['client_revision'] === $revision && $row['payload_digest'] === $values['payload_digest']) {
+            // A repeated request, e.g. after a timeout, is acknowledged once more. The values are compared, not
+            // $revision: the PostgreSQL driver turns the variables bound to a statement into strings.
+            if ($row['client_revision'] === $values['client_revision'] && $row['payload_digest'] === $values['payload_digest']) {
                 return $row;
             }
 
@@ -399,6 +401,13 @@ final class DraftStore
 
     /**
      * Load a draft of its owner. Missing and foreign IDs are intentionally indistinguishable.
+     *
+     * @param   integer  $owner  The user ID of the owner.
+     * @param   string   $id     The draft ID.
+     *
+     * @return  array|null  The draft row, or null when the owner has no such draft.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function load(int $owner, string $id): ?array
     {
@@ -431,7 +440,14 @@ final class DraftStore
     }
 
     /**
-     * Insert a draft that is not stored yet. Returns false when another request of the same form stored it first.
+     * Insert a draft that is not stored yet.
+     *
+     * @param   array  $binding  The draft, as prepare() returns it.
+     * @param   array  $values   The columns to write.
+     *
+     * @return  boolean  False when another request of the same form stored the draft first.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function insert(array $binding, array $values): bool
     {
@@ -464,8 +480,15 @@ final class DraftStore
 
     /**
      * Start an update of the given columns of a draft of its owner.
+     *
+     * @param   array  $binding  The draft.
+     * @param   array  $values   The columns to write.
+     *
+     * @return  QueryInterface
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    private function update(array $binding, array $values): \Joomla\Database\QueryInterface
+    private function update(array $binding, array $values): QueryInterface
     {
         $owner = (int) $binding['owner_id'];
         $query = $this->db->createQuery()
@@ -485,8 +508,14 @@ final class DraftStore
 
     /**
      * Start a query of the owner's drafts of the same item as a draft.
+     *
+     * @param   array  $binding  The draft.
+     *
+     * @return  QueryInterface
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    private function sameItem(array $binding): \Joomla\Database\QueryInterface
+    private function sameItem(array $binding): QueryInterface
     {
         $owner = (int) $binding['owner_id'];
         $scope = json_encode($binding['scope'], JSON_THROW_ON_ERROR);
@@ -505,6 +534,16 @@ final class DraftStore
         return $query->where($this->db->quoteName('target_id') . ' = :target')->bind(':target', $binding['target_id']);
     }
 
+    /**
+     * Get the time some seconds after a time, as SQL date.
+     *
+     * @param   Date     $now      The time.
+     * @param   integer  $seconds  The seconds.
+     *
+     * @return  string
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     private function deadline(Date $now, int $seconds): string
     {
         return (new Date('@' . ($now->getTimestamp() + $seconds), 'UTC'))->toSql();

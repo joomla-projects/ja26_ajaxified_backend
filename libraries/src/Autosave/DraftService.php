@@ -55,12 +55,12 @@ final class DraftService
     /**
      * Constructor.
      *
-     * @param   AutosaveContextResolver  $resolver  Resolves the provider of a context.
-     * @param   DraftStore               $store     The draft storage.
+     * @param   CMSApplicationInterface  $application  The administrator application, whose components declare the contexts.
+     * @param   DraftStore               $store        The draft storage.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function __construct(private readonly AutosaveContextResolver $resolver, private readonly DraftStore $store)
+    public function __construct(private readonly CMSApplicationInterface $application, private readonly DraftStore $store)
     {
     }
 
@@ -70,18 +70,18 @@ final class DraftService
      * Nothing is stored yet: the draft is kept in the user state of the session and stored when the form first
      * keeps values, so a form that is only viewed leaves no draft.
      *
-     * @param   CMSApplicationInterface  $application  The administrator application, whose session keeps the draft.
-     * @param   User                     $user         The owner of the draft.
-     * @param   array                    $descriptor   The description of the saved item, as the provider gives it.
-     * @param   Date                     $now          The current time.
+     * @param   User   $user        The owner of the draft.
+     * @param   array  $descriptor  The description of the saved item, as the provider gives it.
+     * @param   Date   $now         The current time.
      *
      * @return  array  The draft binding.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function open(CMSApplicationInterface $application, User $user, array $descriptor, Date $now): array
+    public function open(User $user, array $descriptor, Date $now): array
     {
-        $binding = $this->store->prepare((int) $user->id, $descriptor, $now);
+        $binding     = $this->store->prepare((int) $user->id, $descriptor, $now);
+        $application = $this->application;
 
         if ($application instanceof CMSWebApplicationInterface) {
             $cutoff  = (new Date('@' . ($now->getTimestamp() - self::PENDING_TTL), 'UTC'))->toSql();
@@ -118,7 +118,7 @@ final class DraftService
      * @param   array          $request    The decoded request.
      * @param   User           $user       The current user.
      * @param   Date           $now        The current time.
-     * @param   Registry|null  $userState  The user state read before the request closed the session.
+     * @param   Registry       $userState  The user state read before the request closed the session.
      *
      * @return  array
      *
@@ -127,7 +127,7 @@ final class DraftService
      *
      * @since  __DEPLOY_VERSION__
      */
-    public function execute(string $operation, array $request, User $user, Date $now, ?Registry $userState = null): array
+    public function execute(string $operation, array $request, User $user, Date $now, Registry $userState): array
     {
         $keys = match ($operation) {
             'preserve'          => ['draft_id', 'client_revision', 'payload'],
@@ -151,11 +151,11 @@ final class DraftService
         if ($operation === 'discard') {
             $this->store->discard($owner, $request['draft_id']);
 
-            return ['discarded' => true];
+            return [];
         }
 
         $binding = $this->binding($owner, $request['draft_id'], $now, $userState);
-        $current = $this->provider($binding['context'])->read($binding, $user, $userState);
+        $current = DraftProvider::resolve($this->application, $binding['context'])->read($binding, $user);
 
         if ($operation === 'preserve') {
             if (!\is_int($request['client_revision']) || $request['client_revision'] < 1) {
@@ -171,7 +171,7 @@ final class DraftService
             $row     = $this->store->preserve($binding, $request['client_revision'], $payload, $now);
             $this->store->prune($row);
 
-            return ['client_revision' => $row['client_revision'], 'updated_at' => $row['updated_at']];
+            return ['updated_at' => $row['updated_at']];
         }
 
         if ($operation === 'detect') {
@@ -208,37 +208,35 @@ final class DraftService
 
         // Only the owner's own draft values are returned, never values of the saved item.
         return [
-            'payload'    => DraftPayload::normalize($source['payload'], $binding['excluded_fields']),
-            'conflict'   => $source['baseline_revision'] !== $current['revision'],
-            'updated_at' => $source['updated_at'],
+            'payload'  => DraftPayload::normalize($source['payload'], $binding['excluded_fields']),
+            'conflict' => $source['baseline_revision'] !== $current['revision'],
         ];
     }
 
     /**
      * Clear the user's drafts of an item after a native model saved it, and close the submitted draft.
      *
-     * Called by the system plugin on the model's after save event, never by a browser draft endpoint.
+     * Called by the system plugin after a FormController save task, never by a browser draft endpoint.
      *
-     * @param   CMSApplicationInterface  $application  The native administrator application.
-     * @param   string                   $context      The model context, e.g. com_content.article.
-     * @param   Table                    $table        The saved table.
-     * @param   string                   $task         The controller task, e.g. apply.
-     * @param   Date                     $now          The current time.
+     * @param   string  $context  The model context, e.g. com_content.article.
+     * @param   Table   $table    The saved table.
+     * @param   Date    $now      The current time.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function reconcileSave(CMSApplicationInterface $application, string $context, Table $table, string $task, Date $now): void
+    public function reconcileSave(string $context, Table $table, Date $now): void
     {
-        $result = (int) $table->getId();
+        $application = $this->application;
+        $result      = (int) $table->getId();
 
-        if ($result <= 0 || !\in_array($task, DraftStore::SAVE_TASKS, true)) {
+        if ($result <= 0) {
             return;
         }
 
         // Only a context that keeps drafts is reconciled.
-        $this->provider($context);
+        DraftProvider::resolve($application, $context);
 
         $owner = (int) $application->getIdentity()->id;
         $id    = $application->getInput()->post->get('autosave', [], 'array')['draft_id'] ?? null;
@@ -267,6 +265,17 @@ final class DraftService
 
     /**
      * Read a draft, or the draft that a shown form keeps in the session until it keeps values.
+     *
+     * @param   integer        $owner      The user ID of the owner.
+     * @param   string         $id         The draft ID.
+     * @param   Date           $now        The current time.
+     * @param   Registry|null  $userState  The user state of the session, if any.
+     *
+     * @return  array  The draft binding.
+     *
+     * @throws  AutosaveException  When the owner has no such draft or it has expired.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function binding(int $owner, string $id, Date $now, ?Registry $userState): array
     {
@@ -287,6 +296,12 @@ final class DraftService
 
     /**
      * Read the drafts kept in the user state, which the session may return as objects.
+     *
+     * @param   mixed  $value  The value of the user state.
+     *
+     * @return  array  The draft bindings, by draft ID.
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function pendingDrafts(mixed $value): array
     {
@@ -299,10 +314,5 @@ final class DraftService
         }
 
         return $drafts;
-    }
-
-    private function provider(string $context): DraftProvider
-    {
-        return $this->resolver->resolve($context);
     }
 }

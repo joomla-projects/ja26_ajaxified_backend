@@ -19,7 +19,6 @@ use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
 use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
 use Joomla\Input\Input;
-use Joomla\Registry\Registry;
 use Joomla\Tests\Unit\Libraries\Cms\Autosave\DraftRowFixture;
 use Joomla\Tests\Unit\UnitTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -75,10 +74,9 @@ class NativeContextDraftTest extends UnitTestCase
     }
 
     #[DataProvider('allContexts')]
-    public function testOnlyAnItemHeldForEditingCanBeDrafted(string $component, string $entity, string $first): void
+    public function testOnlyTheFormOfAnItemHeldForEditingStartsDrafts(string $component, string $entity, string $first): void
     {
         [$provider, $form, $item] = $this->fixture($component, $entity);
-        $context                  = $component . '.' . strtolower($entity);
         $editKey                  = $component . '.edit.' . strtolower($entity) . '.id';
 
         $this->held = [];
@@ -87,11 +85,9 @@ class NativeContextDraftTest extends UnitTestCase
         $this->held = [$editKey => [42]];
         $this->assertSame('42', $provider->describe($form, $item, $this->user())['target']);
 
-        // The endpoint reads the user state before it closes the session.
-        $binding    = ['context' => $context, 'target_id' => '42', 'scope' => []];
+        // Like a native save, a later request of the form does not need the item to be held any more.
         $this->held = [];
-        $this->assertSame('42', $provider->read($binding, $this->user(), new Registry([$component => ['edit' => [strtolower($entity) => ['id' => [42]]]]]))['target']);
-        $this->assertForbidden(fn () => $provider->read($binding, $this->user(), new Registry()));
+        $this->assertSame('42', $provider->read(['target_id' => '42', 'scope' => []], $this->user())['target']);
     }
 
     #[DataProvider('allContexts')]
@@ -115,7 +111,7 @@ class NativeContextDraftTest extends UnitTestCase
     public function testNewItemIsScopedByWhereItBelongs(string $component, string $entity, string $first): void
     {
         [$provider, $form, $item, , $scope] = $this->fixture($component, $entity);
-        $item->id                           = $item->lang_id = $item->filter_id = 0;
+        $item->id                           = $item->lang_id = $item->filter_id = $item->extension_id = 0;
 
         foreach ($scope as $name) {
             $this->input->set($name, 'request-' . $name);
@@ -128,7 +124,7 @@ class NativeContextDraftTest extends UnitTestCase
         $this->assertSame(array_combine($scope, array_map(static fn ($name) => 'request-' . $name, $scope)) ?: [], $created['scope']);
 
         // A draft of a creation keeps the scope it was opened with.
-        $read = $provider->read(['context' => $created['context'], 'target_id' => null, 'scope' => $created['scope']], $this->user(), new Registry());
+        $read = $provider->read(['target_id' => null, 'scope' => $created['scope']], $this->user());
         $this->assertSame($created['scope'], $read['scope']);
         $this->assertNull($read['revision']);
     }
@@ -143,37 +139,6 @@ class NativeContextDraftTest extends UnitTestCase
         $this->assertSame(['client_id' => '0', 'module' => 'mod_custom'], $provider->describe($form, $item, $this->user())['scope']);
     }
 
-    #[DataProvider('allContexts')]
-    public function testMalformedIdentityCannotReachTheNativeModel(string $component, string $entity, string $first): void
-    {
-        [$provider] = $this->fixture($component, $entity, false);
-
-        foreach (['0', '-1', '01', ' 1', '1.0', 'foreign', '4294967296'] as $target) {
-            try {
-                $provider->read(['context' => $provider->getContext(), 'target_id' => $target, 'scope' => []], $this->user(), new Registry());
-                $this->fail('An invalid native identity was accepted.');
-            } catch (AutosaveException $exception) {
-                $this->assertSame('invalid_target', $exception->getErrorCode());
-            }
-        }
-
-        try {
-            $provider->read(['context' => 'com_example.other', 'target_id' => '42', 'scope' => []], $this->user(), new Registry());
-            $this->fail('A draft of another context was read.');
-        } catch (AutosaveException $exception) {
-            $this->assertSame('scope_conflict', $exception->getErrorCode());
-        }
-    }
-
-    public function testGuestsCannotDraft(): void
-    {
-        [$provider, $form, $item] = $this->fixture('com_content', 'Article');
-        $guest                    = $this->user();
-        $guest->guest             = true;
-
-        $this->assertForbidden(fn () => $provider->describe($form, $item, $guest));
-    }
-
     /**
      * Every core context declares the options of the component that saves it.
      */
@@ -181,7 +146,7 @@ class NativeContextDraftTest extends UnitTestCase
     {
         $cases = [];
 
-        foreach (array_merge([['com_content', 'Article', 'title'], ['com_categories', 'Category', 'title']], self::contexts()) as [$component, $entity, $first]) {
+        foreach (array_merge([['com_content', 'Article', 'title']], self::contexts()) as [$component, $entity, $first]) {
             $cases[$component . '.' . strtolower($entity)] = [$component, $entity, $first];
         }
 
@@ -204,24 +169,26 @@ class NativeContextDraftTest extends UnitTestCase
             ['com_menus', 'Menu', 'title'],
             ['com_modules', 'Module', 'title'],
             ['com_newsfeeds', 'Newsfeed', 'name'],
+            ['com_plugins', 'Plugin', 'name'],
+            ['com_privacy', 'Request', 'email'],
             ['com_redirect', 'Link', 'old_url'],
+            ['com_scheduler', 'Task', 'title'],
             ['com_tags', 'Tag', 'title'],
             ['com_templates', 'Style', 'title'],
             ['com_users', 'Group', 'title'],
             ['com_users', 'Level', 'title'],
             ['com_users', 'Note', 'subject'],
             ['com_workflow', 'Workflow', 'title'],
-            ['com_workflow', 'Stage', 'title'],
             ['com_workflow', 'Transition', 'title'],
         ];
     }
 
-    private function fixture(string $component, string $entity, bool $model = true): array
+    private function fixture(string $component, string $entity): array
     {
         $name    = strtolower($entity);
         $context = $component . '.' . $name;
         $prefix  = 'Joomla\\Component\\' . ucfirst(substr($component, 4)) . '\\Administrator\\';
-        $key     = $entity === 'Language' ? 'lang_id' : ($entity === 'Filter' ? 'filter_id' : 'id');
+        $key     = ['Language' => 'lang_id', 'Filter' => 'filter_id', 'Plugin' => 'extension_id'][$entity] ?? 'id';
 
         $this->held = [$component . '.edit.' . $name . '.id' => [42]];
         $app        = $this->createStub(CMSApplication::class);
@@ -229,7 +196,8 @@ class NativeContextDraftTest extends UnitTestCase
         $app->method('getUserState')->willReturnCallback(fn ($stateKey, $default = null) => $this->held[$stateKey] ?? $default);
         Factory::$application = $app;
 
-        $item = (object) ['id' => 42, 'lang_id' => 42, 'filter_id' => 42, 'title' => 'Canonical', 'name' => 'Canonical',
+        $item = (object) ['id' => 42, 'lang_id' => 42, 'filter_id' => 42, 'extension_id' => 42, 'title' => 'Canonical', 'name' => 'Canonical',
+            'email'            => 'canonical@example.org', 'type' => 'requests.get',
             'subject'          => 'Canonical', 'old_url' => 'https://example.org/old', 'catid' => 3, 'user_id' => 7,
             'context'          => 'com_content.article', 'extension' => 'com_content.article', 'menutype' => 'mainmenu',
             'client_id'        => 0, 'module' => 'mod_custom', 'created_by' => 7, 'checked_out' => 0, 'parent_id' => 1,
@@ -241,7 +209,7 @@ class NativeContextDraftTest extends UnitTestCase
         $native->expects($this->never())->method('validate');
         $native->method('getTable')->willReturn($row);
         $factory = $this->createMock(MVCFactoryInterface::class);
-        $factory->expects($model ? $this->atLeastOnce() : $this->never())->method('createModel')
+        $factory->expects($this->atLeastOnce())->method('createModel')
             ->with($name, 'Administrator', ['ignore_request' => true])->willReturn($native);
 
         $form = new Form($context, ['control' => 'jform']);

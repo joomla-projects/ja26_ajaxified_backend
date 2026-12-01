@@ -16,7 +16,7 @@ use Joomla\Tests\Integration\DBTestTrait;
 use PHPUnit\Framework\Attributes\After;
 
 /**
- * Ephemeral fixtures derive their schema from the real native installation and upgrade SQL.
+ * The draft table, an empty draft store and the administrator components, enabled.
  */
 trait DraftDatabaseFixture
 {
@@ -33,12 +33,6 @@ trait DraftDatabaseFixture
 
     private function initializeStore(): void
     {
-        foreach ([7, 8] as $id) {
-            if (!$this->db->setQuery('SELECT id FROM #__users WHERE id = ' . $id)->loadResult()) {
-                $owner = (object) ['id' => $id, 'username' => 'draft-test-' . $id, 'registerDate' => '2026-10-11 00:00:00', 'params' => '{}'];
-                $this->db->insertObject('#__users', $owner);
-            }
-        }
         $this->db->setQuery('DELETE FROM #__autosave_drafts')->execute();
         $this->now   = new Date('2026-10-11 00:00:00', 'UTC');
         $this->store = new DraftStore($this->db);

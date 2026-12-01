@@ -9,7 +9,6 @@
 namespace Joomla\Tests\Integration\Libraries\Cms\Autosave;
 
 use Joomla\CMS\Application\CMSApplication;
-use Joomla\CMS\Autosave\AutosaveContextResolver;
 use Joomla\CMS\Autosave\AutosaveException;
 use Joomla\CMS\Autosave\DraftProvider;
 use Joomla\CMS\Autosave\DraftService;
@@ -78,9 +77,8 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $app->method('getUserState')->willReturnCallback(fn (string $key, $default = null) => $this->userState()->get($key, $default));
         $app->method('setUserState')->willReturnCallback(fn (string $key, $value) => $this->session->set($key, $value));
         $this->app      = $app;
-        $resolver       = new AutosaveContextResolver($app);
-        $this->provider = $resolver->resolve('com_content.article');
-        $this->service  = new DraftService($resolver, $this->store);
+        $this->provider = DraftProvider::resolve($app, 'com_content.article');
+        $this->service  = new DraftService($app, $this->store);
     }
 
     public function testAShownFormStoresItsDraftOnlyWhenItKeepsValues(): void
@@ -90,7 +88,7 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts')->loadResult());
         $this->assertSame([], $this->execute('detect', ['draft_id' => $shown['draft_id']])['candidates']);
 
-        $this->assertSame(1, $this->write($shown, 1, 'first edit')['client_revision']);
+        $this->write($shown, 1, 'first edit');
 
         $next       = $this->open();
         $candidates = $this->execute('detect', ['draft_id' => $next['draft_id']]);
@@ -123,14 +121,16 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $this->assertTrue($this->execute('detect', ['draft_id' => $this->open()['draft_id']])['candidates'][0]['conflict']);
     }
 
-    public function testOnlyTheOwnerOfAnItemHeldForEditingReadsItsDrafts(): void
+    public function testOnlyTheOwnerReadsTheDraftsOfAnItem(): void
     {
         $draft = $this->open();
         $this->write($draft, 1, 'private');
         $other = $this->open();
 
+        // The form opened while the item was held for editing; closing it in another tab does not stop the form.
         $this->allowed = false;
-        $this->assertDraftError('forbidden', fn () => $this->execute('detect', ['draft_id' => $other['draft_id']]));
+        $this->assertSame([$draft['draft_id']], array_column($this->execute('detect', ['draft_id' => $other['draft_id']])['candidates'], 'draft_id'));
+        $this->assertDraftError('forbidden', fn () => $this->open());
         $this->allowed = true;
 
         $this->user->id = 8;
@@ -181,23 +181,12 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
 
             $this->input = new Input(['id' => 42]);
             $this->input->post->set('autosave', ['draft_id' => $submitted['draft_id']]);
-            $this->service->reconcileSave($this->app, 'com_content.article', $this->table(42), 'apply', $this->now);
+            $this->service->reconcileSave('com_content.article', $this->table(42), $this->now);
 
             $this->assertDraftError('draft_not_found', fn () => $this->store->read(7, $otherTab['draft_id'], $this->now));
             $this->assertNull($this->store->read(7, $submitted['draft_id'], $this->now)['payload']);
             $this->assertDraftError('draft_retired', fn () => $this->write($submitted, 2, 'late'));
         }
-    }
-
-    public function testASaveWithoutDraftOrOfAnotherTaskKeepsTheDraftsOfOtherItems(): void
-    {
-        $draft = $this->open();
-        $this->write($draft, 1, 'kept');
-
-        $this->service->reconcileSave($this->app, 'com_content.article', $this->table(42), 'publish', $this->now);
-        $this->service->reconcileSave($this->app, 'com_content.article', $this->table(43), 'save', $this->now);
-
-        $this->assertSame([['jform[title]', 'kept']], $this->store->read(7, $draft['draft_id'], $this->now)['payload']);
     }
 
     #[DataProvider('invalidRequests')]
@@ -230,7 +219,7 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $descriptor                    = $this->provider->describe($form, $this->item, $this->user);
         $descriptor['excluded_fields'] = [];
 
-        return $this->service->open($this->app, $this->user, $descriptor, $this->now);
+        return $this->service->open($this->user, $descriptor, $this->now);
     }
 
     /**

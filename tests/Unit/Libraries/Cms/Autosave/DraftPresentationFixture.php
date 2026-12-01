@@ -47,12 +47,12 @@ trait DraftPresentationFixture
     }
 
     /**
-     * Use the given administrator application, e.g. a mock when a test expects calls on it.
+     * Use the given application, of the administrator unless another client is given.
      */
-    private function installApplication(CMSApplication $app): CMSApplication
+    private function installApplication(CMSApplication $app, string $client = 'administrator'): CMSApplication
     {
         $app->method('getName')->willReturn('draftpresentationtest');
-        $app->method('isClient')->willReturnCallback(static fn (string $client): bool => $client === 'administrator');
+        $app->method('isClient')->willReturnCallback(static fn (string $name): bool => $name === $client);
         $app->method('getClientId')->willReturn(1);
         $app->method('getLanguage')->willReturn(Factory::$language);
         $app->method('getInput')->willReturn(new Input());

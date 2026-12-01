@@ -10,7 +10,6 @@
 
 namespace Joomla\Plugin\System\Autosave\Extension;
 
-use Joomla\CMS\Autosave\AutosaveContextResolver;
 use Joomla\CMS\Autosave\AutosaveException;
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Autosave\DraftService;
@@ -23,6 +22,8 @@ use Joomla\CMS\Event\Model;
 use Joomla\CMS\Event\Plugin\AjaxEvent;
 use Joomla\CMS\Event\User\AfterDeleteEvent;
 use Joomla\CMS\Form\Form;
+use Joomla\CMS\HTML\HTMLHelper;
+use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\Attribute\AllowUnauthorizedAdministratorAccess;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Plugin\PluginHelper;
@@ -152,8 +153,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         $contexts = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
         $form     = $event->getForm();
 
-        // The model names the form after its context, e.g. com_categories.categorycom_content.
-        if (!\is_array($contexts[$context] ?? null) || !str_starts_with($form->getName(), $contexts[$context]['form'] ?? $context)) {
+        // The model names the form after its context, e.g. com_fields.field.com_content.article.
+        if (!\is_array($contexts[$context] ?? null) || !str_starts_with($form->getName(), $context)) {
             return;
         }
 
@@ -185,16 +186,14 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         }
 
         try {
-            $resolver = new AutosaveContextResolver($app);
-            $data     = \is_object($data) ? $data : (object) (array) $data;
-            (new DraftView($this->drafts(), $resolver))
+            $data = \is_object($data) ? $data : (object) (array) $data;
+            (new DraftView($this->drafts()))
                 ->configure($app, $document, $app->getIdentity(), $context, $form, $data, (int) $this->params->get('interval', 30));
 
             // The status goes to the page toolbar, which stays in sight and is rendered after dispatch.
             // A page without the toolbar module, e.g. a modal edit layout, shows the status with the controls.
             $toolbar      = $app->getInput()->getCmd('tmpl') === 'component' ? null : $document->getToolbar('toolbar', false);
-            $statusInline = $toolbar === null;
-            $controls     = $this->render('default', ['statusInline' => $statusInline]);
+            $controls     = $this->render('default', $toolbar === null);
 
             if ($toolbar !== null) {
                 $status = $toolbar->customButton('autosave-status')->html($this->render('status'));
@@ -325,7 +324,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             }
 
             // Read the user state before closing the session, so this request cannot write an older session
-            // over a native save that ends meanwhile. FormController holds the IDs open for editing there.
+            // over a native save that ends meanwhile. The user state keeps the drafts of the forms that are shown.
             $userState = $app->getSession()->get('registry');
             $userState = $userState instanceof Registry ? clone $userState : new Registry();
             $app->getSession()->close();
@@ -349,6 +348,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
      * @param   Model\AfterSaveEvent  $event  The event instance.
      *
      * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function reconcileSave(Model\AfterSaveEvent $event): void
     {
@@ -381,7 +382,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         }
 
         try {
-            $this->drafts()->reconcileSave($app, $context, $table, $task, new Date('now', 'UTC'));
+            $this->drafts()->reconcileSave($context, $table, new Date('now', 'UTC'));
         } catch (AutosaveException) {
             // A context without drafts has nothing to clear.
         } catch (\Throwable $exception) {
@@ -391,18 +392,28 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
 
     /**
      * Get the draft service, which only requests that need it create.
+     *
+     * @return  DraftService
+     *
+     * @since   __DEPLOY_VERSION__
      */
     private function drafts(): DraftService
     {
-        return $this->drafts ??= new DraftService(new AutosaveContextResolver($this->getApplication()), new DraftStore($this->getDatabase()));
+        return $this->drafts ??= new DraftService($this->getApplication(), new DraftStore($this->getDatabase()));
     }
 
     /**
-     * Render a layout of the plugin, e.g. default.
+     * Render a layout of the plugin.
+     *
+     * @param   string   $layout        The layout, default for the draft controls or status for the autosave status.
+     * @param   boolean  $statusInline  Whether the draft controls show the status, on a page without the toolbar.
+     *
+     * @return  string
+     *
+     * @since   __DEPLOY_VERSION__
      */
-    private function render(string $layout, array $variables = []): string
+    private function render(string $layout, bool $statusInline = false): string
     {
-        extract($variables);
         ob_start();
 
         // A layout that fails must not leave its output buffer open on the page.
@@ -415,12 +426,33 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         return $html;
     }
 
+    /**
+     * Answer the endpoint request with an error.
+     *
+     * @param   AjaxEvent  $event    The event instance.
+     * @param   string     $code     The error code, e.g. draft_not_found.
+     * @param   string     $message  The error message.
+     * @param   integer    $status   The HTTP status.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     private function failure(AjaxEvent $event, string $code, string $message, int $status): void
     {
         $this->getApplication()->setHeader('status', $status, true);
         $event->updateEventResult(new JsonResponse(['code' => $code], $message, true, true));
     }
 
+    /**
+     * Format the dates of an endpoint result as UTC ISO 8601, and the dates of listed drafts for display.
+     *
+     * @param   array  $result  The result of the draft operation.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
     private function formatResult(array $result): array
     {
         if (isset($result['updated_at'])) {
@@ -429,9 +461,11 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
 
         // The listed drafts show their dates as Versions shows the dates of versions, in the user's time zone.
         foreach ($result['candidates'] ?? [] as $index => $draft) {
-            $result['candidates'][$index] = DraftView::dateLabels($draft) + [
-                'updated_at' => (new Date($draft['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
-                'expires_at' => (new Date($draft['expires_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+            $result['candidates'][$index] = [
+                'updated_label' => HTMLHelper::_('date', $draft['updated_at'], Text::_('DATE_FORMAT_LC6')),
+                'expires_label' => HTMLHelper::_('date', $draft['expires_at'], Text::_('DATE_FORMAT_LC6')),
+                'updated_at'    => (new Date($draft['updated_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+                'expires_at'    => (new Date($draft['expires_at'], 'UTC'))->format('Y-m-d\\TH:i:s\\Z'),
             ] + $draft;
         }
 

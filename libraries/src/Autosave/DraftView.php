@@ -14,7 +14,6 @@ use Joomla\CMS\Application\CMSWebApplicationInterface;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Form\Form;
-use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Router\Route;
 use Joomla\CMS\User\User;
@@ -74,7 +73,15 @@ final class DraftView
         'PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_SELECTED',
         'PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_TITLE',
         'PLG_SYSTEM_AUTOSAVE_DISCARDED',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_ACCESS',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_AUTH',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_BASE',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_CHECKOUT',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_EXPIRED',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_OFFLINE',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_SIZE',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_TRANSPORT',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_UNAVAILABLE',
         'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM',
         'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT',
         'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_TITLE',
@@ -84,12 +91,11 @@ final class DraftView
     /**
      * Constructor.
      *
-     * @param   DraftService             $drafts    The draft service.
-     * @param   AutosaveContextResolver  $resolver  Resolves the provider of a context.
+     * @param   DraftService  $drafts  The draft service.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function __construct(private readonly DraftService $drafts, private readonly AutosaveContextResolver $resolver)
+    public function __construct(private readonly DraftService $drafts)
     {
     }
 
@@ -102,7 +108,7 @@ final class DraftView
      * @param   string                   $context      The context of the form, e.g. com_content.article.
      * @param   Form                     $form         The prepared edit form.
      * @param   object                   $item         The form data, holding the ID of a saved item.
-     * @param   integer                  $interval     The longest time between autosaves of a changed form, in seconds.
+     * @param   integer                  $interval     The longest time between autosaves while a form keeps changing, in seconds.
      *
      * @return  void
      *
@@ -129,6 +135,9 @@ final class DraftView
         // FormController names its tasks and session data after the controller, e.g. article.reload.
         [$option, $controller] = explode('.', $context, 2);
 
+        // The range of the plugin option, also for a value stored before the option had one.
+        $interval = min(300, max(5, $interval));
+
         // Session data means the form shows unsaved values, after a failed save or a restore.
         $unsaved       = $application instanceof CMSWebApplicationInterface
             && !empty($application->getUserState($option . '.edit.' . $controller . '.data'));
@@ -139,15 +148,15 @@ final class DraftView
             'saveTasks'  => array_map(static fn (string $task): string => $controller . '.' . $task, DraftStore::SAVE_TASKS),
             'reloadTask' => $controller . '.reload',
             'unsaved'    => $unsaved,
-            'interval'   => max(1, $interval) * 1000,
+            'interval'   => $interval * 1000,
         ];
 
         try {
-            $descriptor = $this->resolver->resolve($context)->describe($form, $item, $user);
+            $descriptor = DraftProvider::resolve($application, $context)->describe($form, $item, $user);
 
             // The whole form is stored; the binding keeps only the names of fields never stored.
             $descriptor['excluded_fields'] = DraftPayload::excludedNames($form);
-            $binding                       = $this->drafts->open($application, $user, $descriptor, new Date('now', 'UTC'));
+            $binding                       = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
             $configuration                 = [
                 'available' => true,
                 'draftId'   => $binding['draft_id'],
@@ -164,22 +173,5 @@ final class DraftView
         }
 
         $document->addScriptOptions('plg_system_autosave', $configuration);
-    }
-
-    /**
-     * Format when a draft was saved and when it expires, as the Versions list formats the date of a version.
-     *
-     * @param   array  $draft  The draft, with its UTC dates updated_at and expires_at.
-     *
-     * @return  array{updated_label: string, expires_label: string}
-     *
-     * @since   __DEPLOY_VERSION__
-     */
-    public static function dateLabels(array $draft): array
-    {
-        return [
-            'updated_label' => HTMLHelper::_('date', $draft['updated_at'], Text::_('DATE_FORMAT_LC6')),
-            'expires_label' => HTMLHelper::_('date', $draft['expires_at'], Text::_('DATE_FORMAT_LC6')),
-        ];
     }
 }

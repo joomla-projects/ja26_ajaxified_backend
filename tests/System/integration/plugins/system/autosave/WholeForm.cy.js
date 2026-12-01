@@ -40,7 +40,8 @@ describe('Autosave of the whole edit form', () => {
       });
 
       // The meta description was not part of the old Article field list.
-      cy.get('#jform_metadesc').clear().type('Unsaved meta description', { force: true });
+      // The field is on the Publishing tab, which is not shown.
+      cy.get('#jform_metadesc').clear({ force: true }).type('Unsaved meta description', { force: true });
       cy.wait('@preserveDraft', { timeout: 40000 }).its('response.body.success').should('equal', true);
       cy.get('[data-draft-state="preserved"]').should('be.visible');
 
@@ -70,7 +71,7 @@ describe('Autosave of the whole edit form', () => {
       remember();
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
-      // Two timed snapshots: a detected change would mark the form dirty at once.
+      // Five timed snapshots: a detected change would mark the form dirty at once.
       cy.tick(10000);
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     });

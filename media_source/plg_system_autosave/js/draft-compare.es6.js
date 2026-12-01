@@ -98,12 +98,6 @@ const display = (form, name, values) => {
 const difference = (document, current, draft) => {
   const fragment = document.createDocumentFragment();
 
-  if (typeof globalThis.Diff?.diffWords !== 'function') {
-    fragment.append(document.createTextNode(draft));
-
-    return fragment;
-  }
-
   globalThis.Diff.diffWords(current, draft).forEach((part) => {
     let element = document.createElement('span');
 

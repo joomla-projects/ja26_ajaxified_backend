@@ -24,7 +24,7 @@ describe('Native Article draft protection', () => {
 
   afterEach(() => {
     draftIds.forEach((id) => cy.task('queryDB', `DELETE FROM #__autosave_drafts WHERE draft_id = '${id}'`));
-    cy.task('queryDB', "DELETE FROM #__content WHERE title IN ('Autosave fixture', 'Recovered autosave title')");
+    cy.task('queryDB', "DELETE FROM #__content WHERE title IN ('Autosave fixture', 'Recovered autosave title', 'Recovered autosave title, continued')");
   });
 
   it('starts detection and presents compact readiness without exposed retention paragraphs', () => {
@@ -38,11 +38,12 @@ describe('Native Article draft protection', () => {
     rememberInstance();
     cy.wait('@detectDraft').its('response.body.success').should('equal', true);
     // An unchanged form shows no status; the status is at the end of the sticky page toolbar.
-    cy.get('#subhead-container #plg-system-autosave-status [data-draft-state="clean"]')
-      .should('not.have.attr', 'hidden').invoke('text').should('match', /^\s*$/);
+    cy.get('#subhead-container #plg-system-autosave-status [data-draft-state="clean"]').should(($state) => {
+      expect($state).not.to.have.attr('hidden');
+      expect($state.text().trim()).to.equal('');
+    });
     cy.get('[data-draft-status]').should('have.attr', 'aria-busy', 'false');
     cy.get('[data-draft-status]').should('not.have.attr', 'aria-live');
-    cy.get('[data-draft-announce]').should('have.attr', 'role', 'status').and('be.empty');
     cy.get('#plg-system-autosave').should('exist');
     cy.get('[data-draft-details]').should('not.exist');
     cy.get('[data-draft-status]').should('have.attr', 'title').and('contain', 'Use Save or Apply');
@@ -60,11 +61,11 @@ describe('Native Article draft protection', () => {
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="preserved"]').should('be.visible').and('contain.text', 'Autosaved')
       .find('.icon-check').should('exist');
-    // A routine autosave is not announced.
-    cy.get('[data-draft-announce]').should('be.empty');
+    // A routine autosave is not reported.
+    cy.get('#system-message-container joomla-alert[type="warning"]').should('not.exist');
   });
 
-  it('keeps Retry available across repeated detection failures', () => {
+  it('reports a server that cannot be reached once, and recovers without the user', () => {
     let detections = 0;
     cy.intercept('POST', '**/administrator/index.php*', (request) => {
       if (new URL(request.url).searchParams.get('task') === 'draft.detect') {
@@ -76,11 +77,18 @@ describe('Native Article draft protection', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     rememberInstance();
     cy.wait('@detectDraft').its('response.statusCode').should('equal', 503);
-    cy.get('#plg-system-autosave-status').find('[data-draft-action="retry"]').should('be.visible').click();
+    cy.get('[data-draft-state="offline"]').should('be.visible').and('contain.text', 'Not autosaved');
+    cy.get('#plg-system-autosave-status button').should('not.exist');
+    cy.get('#system-message-container joomla-alert[type="warning"]').should('have.length', 1)
+      .and('contain.text', 'Autosave cannot reach the server');
+    // Autosave tries again after its interval, or at once when the browser is back online.
+    cy.window().trigger('online');
     cy.wait('@detectDraft').its('response.statusCode').should('equal', 503);
-    cy.get('#plg-system-autosave-status').find('[data-draft-action="retry"]').should('be.visible').click();
+    cy.get('#system-message-container joomla-alert[type="warning"]').should('have.length', 1);
+    cy.window().trigger('online');
     cy.wait('@detectDraft').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
+    cy.get('#system-message-container joomla-alert[type="warning"]').should('not.exist');
   });
 
   it('starts every opened New Article form fresh, without offering earlier unsaved articles', () => {
@@ -167,10 +175,24 @@ describe('Native Article draft protection', () => {
       cy.get('#jform_title').should('have.value', 'Recovered autosave title');
       // The draft is the whole form, so its access replaces the access chosen after reopening.
       cy.get('#jform_access option:selected').should('have.text', 'Public');
+      // A reload shows the restored values again, as the native form keeps them in the session. The work done
+      // since is offered, and those older values are not stored as newer work.
+      cy.get('#jform_title').clear().type('Recovered autosave title, continued');
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.reload();
+      rememberInstance();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('#jform_title').should('have.value', 'Recovered autosave title');
+      cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
+      cy.get('[data-draft-alert] [data-draft-action="review"]').should('be.visible').click();
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="restore"]').click();
+      cy.clickDialogConfirm(true);
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.get('#jform_title').should('have.value', 'Recovered autosave title, continued');
       cy.clickToolbarButton('Save & Close');
       cy.checkForSystemMessage('Article saved.');
       cy.task('queryDB', `SELECT title FROM #__content WHERE id = ${article.id}`)
-        .then((rows) => expect(rows[0].title).to.equal('Recovered autosave title'));
+        .then((rows) => expect(rows[0].title).to.equal('Recovered autosave title, continued'));
       // The saved article is the source of truth, so none of its drafts is offered any more.
       cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0`))
         .then((rows) => expect(Number(rows[0].total)).to.equal(0));
@@ -178,7 +200,7 @@ describe('Native Article draft protection', () => {
       rememberInstance();
       cy.wait('@detectDraft');
       cy.get('[data-draft-alert]').should('not.exist');
-      cy.get('#jform_title').should('have.value', 'Recovered autosave title');
+      cy.get('#jform_title').should('have.value', 'Recovered autosave title, continued');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     });
   });
@@ -227,7 +249,8 @@ describe('Native Article draft protection', () => {
         cy.get('#jform_title').clear().type('Autosave fixture');
         cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('not.be.empty')
           .then((body) => cy.wrap(body).clear().type('Canonical body saved through TinyMCE'));
-        cy.get('[data-draft-state="preserved"]').should('be.visible');
+        // Editor content sends no event to the form; the script notices it on its next timed check.
+        cy.get('[data-draft-state="preserved"]', { timeout: 15000 }).should('be.visible');
         cy.clickToolbarButton('Save');
         cy.checkForSystemMessage('Article saved.');
         rememberInstance();
@@ -242,7 +265,7 @@ describe('Native Article draft protection', () => {
         cy.get('#jform_articletext_ifr').its('0.contentDocument.body')
           .should('contain.text', 'Canonical body saved through TinyMCE')
           .then((body) => cy.wrap(body).clear().type('Later canonical body saved through TinyMCE'));
-        cy.get('[data-draft-state="preserved"]').should('be.visible');
+        cy.get('[data-draft-state="preserved"]', { timeout: 15000 }).should('be.visible');
         cy.clickToolbarButton('Save & Close');
         cy.checkForSystemMessage('Article saved.');
         cy.then(() => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[1]}'`))

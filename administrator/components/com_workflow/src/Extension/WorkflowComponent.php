@@ -17,7 +17,12 @@ use Joomla\CMS\Extension\MVCComponent;
 \defined('_JEXEC') or die;
 // phpcs:enable PSR1.Files.SideEffects
 
-final class WorkflowComponent extends MVCComponent implements AutosaveServiceInterface
+/**
+ * Component class for com_workflow
+ *
+ * @since  __DEPLOY_VERSION__
+ */
+class WorkflowComponent extends MVCComponent implements AutosaveServiceInterface
 {
     /**
      * Returns the contexts whose edit forms keep drafts.
@@ -30,7 +35,6 @@ final class WorkflowComponent extends MVCComponent implements AutosaveServiceInt
     {
         return [
             'com_workflow.workflow'   => ['scope' => ['extension']],
-            'com_workflow.stage'      => ['scope' => ['workflow_id', 'extension'], 'form' => 'com_workflow.state'],
             'com_workflow.transition' => ['scope' => ['workflow_id', 'extension']],
         ];
     }

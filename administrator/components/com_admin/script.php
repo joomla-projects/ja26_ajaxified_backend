@@ -1560,11 +1560,11 @@ class JoomlaInstallerScript
         /** @var \Joomla\Component\Scheduler\Administrator\Model\TaskModel $model */
         $model = $component->getMVCFactory()->createModel('Task', 'Administrator', ['ignore_request' => true]);
         $task  = [
-            'title'           => 'Autosave Retention Cleanup',
+            'title'           => 'Delete Expired Autosave Drafts',
             'type'            => 'autosave.cleanup',
             'execution_rules' => [
                 'rule-type'      => 'interval-hours',
-                'interval-hours' => 1,
+                'interval-hours' => 24,
                 'exec-time'      => gmdate('H:i'),
                 'exec-day'       => gmdate('d'),
             ],

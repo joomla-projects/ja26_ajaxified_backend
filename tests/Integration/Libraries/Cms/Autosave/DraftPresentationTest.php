@@ -9,7 +9,7 @@
 namespace Joomla\Tests\Integration\Libraries\Cms\Autosave;
 
 use Joomla\CMS\Application\CMSApplication;
-use Joomla\CMS\Autosave\AutosaveContextResolver;
+use Joomla\CMS\Autosave\DraftProvider;
 use Joomla\CMS\Autosave\DraftService;
 use Joomla\CMS\Autosave\DraftView;
 use Joomla\CMS\Event\Application\AfterDispatchEvent;
@@ -56,7 +56,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $application->method('getUserState')->willReturnCallback(self::heldForEditing(...));
         $session = new Registry();
         $application->method('setUserState')->willReturnCallback(static fn (string $key, $value) => $session->set($key, $value));
-        $application->method('bootComponent')->willReturn($this->component(['com_categories.category' => ['scope' => ['extension']]], $item, !$available));
+        $application->method('bootComponent')->willReturn($this->component(['com_workflow.transition' => ['scope' => ['workflow_id', 'extension']]], $item, !$available));
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects($available ? $this->never() : $this->once())->method('warning')
             ->with('Optional draft form setup failed.', ['exception_class' => \RuntimeException::class]);
@@ -64,22 +64,21 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $application->method('getLogger')->willReturn($logger);
         Factory::$application = $application;
         $user                 = $this->user('Asia/Kolkata');
-        $form                 = new Form('com_categories.categorycom_content', ['control' => 'jform']);
+        $form                 = new Form('com_workflow.transition', ['control' => 'jform']);
         $form->load('<form><fieldset><field name="title" type="text"/></fieldset></form>');
         $form->bind(['title' => 'Native validation-error value']);
-        $resolver = new AutosaveContextResolver($application);
-        $revision = $available ? $resolver->resolve('com_categories.category')->describe($form, $item, $user)['revision'] : null;
-        $helper   = new DraftView(new DraftService($resolver, $this->store), $resolver);
+        $revision = $available ? DraftProvider::resolve($application, 'com_workflow.transition')->describe($form, $item, $user)['revision'] : null;
+        $helper   = new DraftView(new DraftService($application, $this->store));
         Factory::getContainer()->set('DraftviewtestRouter', new \Joomla\CMS\Router\Router());
         $document = $this->document();
         $application->method('getDocument')->willReturn($document);
 
-        $helper->configure($application, $document, $user, 'com_categories.category', $form, $item, $interval);
+        $helper->configure($application, $document, $user, 'com_workflow.transition', $form, $item, $interval);
 
         $configuration = $document->getScriptOptions('plg_system_autosave');
         $this->assertSame($expectedInterval, $configuration['interval']);
         $this->assertSame($available, $configuration['available']);
-        $this->assertSame('category.reload', $configuration['reloadTask']);
+        $this->assertSame('transition.reload', $configuration['reloadTask']);
         $this->assertSame('Native validation-error value', $form->getValue('title'));
         $this->assertStringNotContainsString('Canonical value', json_encode($configuration));
         $this->assertStringNotContainsString('Native validation-error value', json_encode($configuration));
@@ -101,7 +100,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
 
     public static function storageAvailability(): array
     {
-        return [[true, 45, 45000], [false, 45, 45000], [true, 0, 1000]];
+        return [[true, 45, 45000], [false, 45, 45000], [true, 0, 5000], [true, 900, 300000]];
     }
 
     #[DataProvider('editForms')]
@@ -111,7 +110,7 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $this->initializeStore();
         [$option, $view]           = explode('.', $context);
         [$app, $document, $plugin] = $this->request(['option' => $option, 'view' => $view, 'layout' => $layout]);
-        $app->method('bootComponent')->willReturn($this->component([$context => ['form' => $formName]], (object) ['id' => 42, 'title' => 'Saved', 'checked_out' => 0]));
+        $app->method('bootComponent')->willReturn($this->component([$context => []], (object) ['id' => 42, 'title' => 'Saved', 'checked_out' => 0]));
         $native = '<form action="index.php?option=' . $option . '" method="post" name="adminForm" id="item-form"></form>';
         $document->setBuffer($native, 'component');
 
@@ -123,6 +122,8 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $options = $document->getScriptOptions('plg_system_autosave');
         $this->assertTrue($options['available']);
         $this->assertSame($context, $options['context']);
+        $this->assertSame(DraftView::FORM_NAME, $options['formId']);
+        $this->assertSame($view . '.reload', $options['reloadTask']);
         $this->assertContains($view . '.apply', $options['saveTasks']);
         $this->assertContains('plg_system_autosave.draft-form', array_keys($document->getWebAssetManager()->getAssets('script', true)));
         $this->assertSame([], $this->db->setQuery('SELECT context FROM #__autosave_drafts')->loadAssocList(), 'Showing a form stores no draft.');
@@ -185,16 +186,18 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
     {
         $forms = [
             'com_banners.banner'      => 'com_banners.banner', 'com_banners.client' => 'com_banners.client',
-            'com_categories.category' => 'com_categories.categorycom_content', 'com_contact.contact' => 'com_contact.contact',
+            'com_contact.contact'     => 'com_contact.contact',
             'com_content.article'     => 'com_content.article', 'com_fields.field' => 'com_fields.field.com_content.article',
             'com_fields.group'        => 'com_fields.group.com_content.article', 'com_finder.filter' => 'com_finder.filter',
             'com_guidedtours.step'    => 'com_guidedtours.step', 'com_guidedtours.tour' => 'com_guidedtours.tour',
             'com_languages.language'  => 'com_languages.language', 'com_menus.item' => 'com_menus.item',
             'com_menus.menu'          => 'com_menus.menu', 'com_modules.module' => 'com_modules.module',
-            'com_newsfeeds.newsfeed'  => 'com_newsfeeds.newsfeed', 'com_redirect.link' => 'com_redirect.link',
+            'com_newsfeeds.newsfeed'  => 'com_newsfeeds.newsfeed', 'com_plugins.plugin' => 'com_plugins.plugin',
+            'com_privacy.request'     => 'com_privacy.request', 'com_redirect.link' => 'com_redirect.link',
+            'com_scheduler.task'      => 'com_scheduler.task',
             'com_tags.tag'            => 'com_tags.tag', 'com_templates.style' => 'com_templates.style',
             'com_users.group'         => 'com_users.group', 'com_users.level' => 'com_users.level',
-            'com_users.note'          => 'com_users.note', 'com_workflow.stage' => 'com_workflow.state',
+            'com_users.note'          => 'com_users.note',
             'com_workflow.transition' => 'com_workflow.transition', 'com_workflow.workflow' => 'com_workflow.workflow',
         ];
         $cases = [];
@@ -208,17 +211,17 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         return $cases;
     }
 
-    #[DataProvider('nonEditingLayouts')]
-    public function testNonEditingLayoutsGetNoControls(string $context, string $layout): void
+    #[DataProvider('otherRequests')]
+    public function testOtherRequestsAndFormsGetNoControls(array $request, string $form, string $client = 'administrator'): void
     {
         $this->db = $this->getDBDriver();
         $this->initializeStore();
-        [$option, $view]           = explode('.', $context);
-        [$app, $document, $plugin] = $this->request(['option' => $option, 'view' => $view, 'layout' => $layout]);
-        $app->method('bootComponent')->willReturn($this->component([$context => []], (object) ['id' => 42]));
+        $this->installApplication($this->createStub(CMSApplication::class), $client);
+        [$app, $document, $plugin] = $this->request($request);
+        $app->method('bootComponent')->willReturn($this->component(['com_content.article' => []], (object) ['id' => 42]));
         $document->setBuffer('native', 'component');
 
-        $plugin->onContentPrepareForm(new PrepareFormEvent('onContentPrepareForm', ['subject' => new Form($context), 'data' => []]));
+        $plugin->onContentPrepareForm(new PrepareFormEvent('onContentPrepareForm', ['subject' => new Form($form), 'data' => []]));
         $plugin->onAfterDispatch(new AfterDispatchEvent('onAfterDispatch', ['subject' => $app]));
 
         $this->assertSame('native', $document->getBuffer('component'));
@@ -226,14 +229,17 @@ class DraftPresentationTest extends IntegrationTestCase implements \Joomla\Tests
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts')->loadResult());
     }
 
-    public static function nonEditingLayouts(): array
+    public static function otherRequests(): array
     {
+        $edit = ['option' => 'com_content', 'view' => 'article', 'layout' => 'edit'];
+
         return [
-            ['com_content.article', 'pagebreak'],
-            ['com_content.article', 'modalreturn'],
-            ['com_contact.contact', 'modalreturn'],
-            ['com_modules.module', 'modalreturn'],
-            ['com_banners.banner', 'raw'],
+            'site'               => [$edit, 'com_content.article', 'site'],
+            'save request'       => [$edit + ['task' => 'article.apply'], 'com_content.article'],
+            'pagebreak layout'   => [['layout' => 'pagebreak'] + $edit, 'com_content.article'],
+            'modalreturn layout' => [['layout' => 'modalreturn'] + $edit, 'com_content.article'],
+            'list view'          => [['view' => 'articles'] + $edit, 'com_content.articles.filter'],
+            'form of other item' => [$edit, 'com_users.note'],
         ];
     }
 

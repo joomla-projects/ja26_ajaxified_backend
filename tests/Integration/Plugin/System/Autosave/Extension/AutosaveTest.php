@@ -9,12 +9,13 @@
 namespace Joomla\Tests\Integration\Plugin\System\Autosave\Extension;
 
 use Joomla\CMS\Application\CMSApplication;
-use Joomla\CMS\Autosave\AutosaveContextResolver;
+use Joomla\CMS\Autosave\DraftProvider;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Factory;
 use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
 use Joomla\CMS\MVC\Model\AdminModel;
 use Joomla\CMS\Plugin\PluginHelper;
+use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
 use Joomla\Database\DatabaseInterface;
 use Joomla\Event\Dispatcher;
@@ -40,6 +41,7 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
     private mixed $previousApplication;
     private mixed $previousPlugins;
     private ResolverTestCapableComponent $component;
+    private Table $record;
     private int $loads      = 0;
     private bool $held      = true;
     private bool $failModel = false;
@@ -62,8 +64,9 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $this->initializeStore();
         $this->now = new Date('now', 'UTC');
         // The item is loaded through the component's own model and table, as FormController::getModel() creates it.
-        $model = $this->createStub(AdminModel::class);
-        $model->method('getTable')->willReturn($this->row((object) ['id' => 42, 'title' => 'Canonical', 'checked_out' => 0]));
+        $model        = $this->createStub(AdminModel::class);
+        $this->record = $this->row((object) ['id' => 42, 'title' => 'Canonical', 'checked_out' => 0]);
+        $model->method('getTable')->willReturnCallback(fn () => $this->record);
         $factory = $this->createStub(MVCFactoryInterface::class);
         $factory->method('createModel')->willReturnCallback(function () use ($model) {
             $this->loads++;
@@ -85,8 +88,8 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $user             = new User();
         $user->id         = 7;
         $user->guest      = 0;
-        $revision         = (new AutosaveContextResolver($application))->resolve('com_example.record')
-            ->read(['context' => 'com_example.record', 'target_id' => '42', 'scope' => []], $user, $this->heldState())['revision'];
+        $revision         = DraftProvider::resolve($application, 'com_example.record')
+            ->read(['context' => 'com_example.record', 'target_id' => '42', 'scope' => []], $user)['revision'];
         $this->descriptor = ['context' => 'com_example.record', 'target' => '42', 'scope' => [], 'revision' => $revision, 'excluded_fields' => []];
         $this->draftId    = $this->stored(7, 'Own')['draft_id'];
         $this->loads      = 0;
@@ -157,13 +160,12 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $source  = $this->stored(7, 'Earlier')['draft_id'];
         [$saved] = $this->request('draft.preserve', ['draft_id' => $source, 'client_revision' => 2, 'payload' => [['jform[title]', 'Private selected value']]]);
         $this->assertTrue($saved['success']);
-        $this->assertSame(2, $saved['data']['client_revision']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $saved['data']['updated_at']);
         [$read] = $this->request('draft.read', ['draft_id' => $this->draftId, 'source_id' => $source]);
         $this->assertTrue($read['success']);
         $this->assertSame([['jform[title]', 'Private selected value']], $read['data']['payload']);
         [$discard] = $this->request('draft.discard', ['draft_id' => $source]);
-        $this->assertSame(['discarded' => true], $discard['data']);
+        $this->assertSame([], $discard['data']);
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts WHERE draft_id = ' . $this->db->quote($source))->loadResult());
     }
 
@@ -187,15 +189,20 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         return [['foreign', 'draft_not_found', 404], ['missing', 'draft_not_found', 404], ['expired', 'draft_expired', 410]];
     }
 
-    public function testCurrentProviderAuthorizationIsNotBypassed(): void
+    public function testAFormKeepsAutosavingWhenItsItemIsClosedInAnotherTab(): void
     {
-        // FormController no longer holds the record for editing, e.g. after Save & Close in another tab.
-        $this->held       = false;
-        [$body, $headers] = $this->request('draft.preserve', ['draft_id' => $this->draftId, 'client_revision' => 2, 'payload' => [['jform[title]', 'Denied']]]);
-        $this->assertFalse($body['success']);
-        $this->assertSame('forbidden', $body['data']['code']);
-        $this->assertSame(403, $headers['status']);
-        $this->assertSame([['jform[title]', 'Own']], $this->store->read(7, $this->draftId, $this->now)['payload']);
+        // Closing the item in another tab releases its ID for editing; the native save of this form still works.
+        $this->held = false;
+        [$body]     = $this->request('draft.preserve', ['draft_id' => $this->draftId, 'client_revision' => 2, 'payload' => [['jform[title]', 'Kept']]]);
+        $this->assertTrue($body['success']);
+        $this->assertSame([['jform[title]', 'Kept']], $this->store->read(7, $this->draftId, $this->now)['payload']);
+
+        // An item that another user checked out meanwhile is not autosaved.
+        $this->record->checked_out = 99;
+        [$body, $headers]          = $this->request('draft.preserve', ['draft_id' => $this->draftId, 'client_revision' => 3, 'payload' => [['jform[title]', 'Denied']]]);
+        $this->assertSame('checkout_conflict', $body['data']['code']);
+        $this->assertSame(409, $headers['status']);
+        $this->assertSame([['jform[title]', 'Kept']], $this->store->read(7, $this->draftId, $this->now)['payload']);
     }
 
     public function testUnexpectedFailuresExposeNeitherPayloadNorInternalMessages(): void

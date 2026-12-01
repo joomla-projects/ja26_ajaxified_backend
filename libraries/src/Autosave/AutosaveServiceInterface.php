@@ -25,13 +25,12 @@ interface AutosaveServiceInterface
      *
      * The context names the component and the view, model and controller of its edit form,
      * e.g. com_content.article. The options are:
-     * - scope:    The request variables that tell where a new item belongs, as the controller
-     *             appends them to the edit URL, e.g. ['extension'] for a category.
-     * - form:     The start of the form name, when the model does not name its form after the context.
+     * - scope:  The request variables that tell where a new item belongs, as the controller
+     *           appends them to the edit URL, e.g. ['workflow_id', 'extension'] for a transition.
      *
      * The model of the context saves the item to a table, as AdminModel does.
      *
-     * @return  array<string, array{scope?: string[], form?: string}>
+     * @return  array<string, array{scope?: string[]}>
      *
      * @since   __DEPLOY_VERSION__
      */

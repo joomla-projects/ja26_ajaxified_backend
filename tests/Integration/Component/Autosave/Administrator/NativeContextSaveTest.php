@@ -18,9 +18,8 @@ use Joomla\Input\Input;
 use Joomla\Plugin\System\Autosave\Extension\Autosave;
 use Joomla\Tests\Integration\DBTestInterface;
 use Joomla\Tests\Integration\IntegrationTestCase;
-use Joomla\Tests\Unit\Component\Autosave\Administrator\NativeContextDraftTest;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Psr\Log\NullLogger;
+use Psr\Log\LoggerInterface;
 
 /**
  * A native save clears the user's drafts of the saved item and closes the draft submitted with the form.
@@ -34,7 +33,6 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
     {
         $name       = strtolower($entity);
         $context    = $component . '.' . $name;
-        $key        = $entity === 'Language' ? 'lang_id' : ($entity === 'Filter' ? 'filter_id' : 'id');
         $create     = $task === 'create';
         $result     = $create || $task === 'save2copy' ? 84 : 42;
         $descriptor = [
@@ -49,7 +47,13 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
         $elsewhere = $this->stored(7, ['target' => '43', 'scope' => []] + $descriptor, 'Another item');
 
         // ComponentDispatcher splits a task such as article.apply into the controller and its task before the save.
-        $input = new Input(['option' => $component, $key => $create ? '' : '42', 'controller' => $name, 'task' => $create ? 'apply' : $task]);
+        $request = match ($outcome) {
+            'no task'           => ['controller' => '', 'task' => ''],
+            'task without item' => ['controller' => '', 'task' => 'apply'],
+            'not a save task'   => ['controller' => $name, 'task' => 'publish'],
+            default             => ['controller' => $name, 'task' => $create ? 'apply' : $task],
+        };
+        $input = new Input(['option' => $component, 'id' => $create ? '' : '42'] + $request);
 
         if ($outcome !== 'absent') {
             $input->post->set('autosave', ['draft_id' => $submitted['draft_id']]);
@@ -57,7 +61,11 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
 
         [$app] = $this->controllerApplication($input);
         $app->method('isClient')->willReturnCallback(static fn (string $client): bool => $client === ($outcome === 'site' ? 'site' : 'administrator'));
-        $app->method('getLogger')->willReturn(new NullLogger());
+        // A failure never fails the native save, and only the class of the exception is logged.
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($outcome === 'unavailable' ? $this->once() : $this->never())->method('warning')
+            ->with('Optional draft reconciliation failed.', ['exception_class' => \RuntimeException::class]);
+        $app->method('getLogger')->willReturn($logger);
         // Clearing the drafts of a native save never loads the saved item again.
         $factory = $this->createMock(MVCFactoryInterface::class);
         $factory->expects($this->never())->method('createModel');
@@ -74,10 +82,10 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
 
         $table = $this->createStub(Table::class);
         $table->method('getId')->willReturn($result);
-        $handler = self::handler($component, $entity);
+        $handler = self::handler($context);
         $plugin->$handler(new AfterSaveEvent($handler, [
-            'context' => $outcome === 'nested' ? ($context === 'com_content.article' ? 'com_categories.category' : 'com_content.article') : $context,
-            'subject' => $table,
+            'context' => $outcome === 'nested' ? 'com_categories.category' : $context,
+            'subject' => $outcome === 'no table' ? new \stdClass() : $table,
             'isNew'   => $result !== 42,
             'data'    => [],
         ]));
@@ -98,11 +106,14 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
         $this->assertSame($saved ? 1 : 0, $this->store->read(7, $submitted['draft_id'], $this->now)['saved']);
     }
 
+    /**
+     * Every context is saved through the same handler, so one context of each save event is saved.
+     */
     public static function saves(): array
     {
         $cases = [];
 
-        foreach (array_merge([['com_content', 'Article'], ['com_categories', 'Category']], NativeContextDraftTest::contexts()) as [$component, $entity]) {
+        foreach ([['com_content', 'Article'], ['com_modules', 'Module'], ['com_users', 'Group']] as [$component, $entity]) {
             $cases[$component . '.' . $entity] = [$component, $entity, 'apply', 'success'];
         }
 
@@ -110,7 +121,7 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
             $cases['Article ' . $task] = ['com_content', 'Article', $task, 'success'];
         }
 
-        foreach (['absent', 'unavailable', 'site', 'nested'] as $outcome) {
+        foreach (['absent', 'unavailable', 'site', 'nested', 'no task', 'task without item', 'not a save task', 'no table'] as $outcome) {
             $cases['Article ' . $outcome] = ['com_content', 'Article', 'apply', $outcome];
         }
 
@@ -137,12 +148,8 @@ class NativeContextSaveTest extends IntegrationTestCase implements DBTestInterfa
         }
     }
 
-    private static function handler(string $component, string $entity): string
+    private static function handler(string $context): string
     {
-        if (\in_array($component . '.' . $entity, ['com_languages.Language', 'com_modules.Module', 'com_templates.Style'], true)) {
-            return 'onExtensionAfterSave';
-        }
-
-        return $component . '.' . $entity === 'com_users.Group' ? 'onUserAfterSaveGroup' : 'onContentAfterSave';
+        return ['com_modules.module' => 'onExtensionAfterSave', 'com_users.group' => 'onUserAfterSaveGroup'][$context] ?? 'onContentAfterSave';
     }
 }

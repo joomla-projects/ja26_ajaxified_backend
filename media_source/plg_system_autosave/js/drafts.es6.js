@@ -17,29 +17,42 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const RETRYABLE = ['transport_failure', 'service_unavailable', 'internal_error'];
 
 /**
+ * Milliseconds without a change before a changed form is autosaved. Pauses between words are shorter,
+ * so typing sends no request; a pause to think saves the form.
+ */
+const DEBOUNCE = 2000;
+
+/** Milliseconds before a draft request is given up. */
+const TIMEOUT = 15000;
+
+/** The largest request body, in bytes, that browsers send after the page is closed (fetch keepalive). */
+const KEEPALIVE_BYTES = 65536;
+
+/**
  * Send the draft requests of one edit form, one autosave at a time.
  */
 export default class DraftRuntime {
+  /**
+   * @param {Object}   options
+   * @param {Object}   options.binding   The form configuration, with the draft ID, endpoint and interval.
+   * @param {Function} options.capture   Returns the form values.
+   * @param {Function} options.baseline  Returns the values the form opened with, or null for unsaved values.
+   * @param {Function} options.onState   Receives the state and the error code.
+   */
   constructor({
-    binding, capture, baseline = () => null, onState = () => {}, fetcher = (url, options) => globalThis.fetch(url, options),
-    csrfToken = () => Joomla.getOptions('csrf.token'), debounce = 600, timeout = 15000, interval = binding.interval ?? 30000,
+    binding, capture, baseline, onState,
   }) {
     this.binding = binding;
     this.capture = capture;
     this.baseline = baseline;
     this.onState = onState;
-    this.fetcher = fetcher;
-    this.csrfToken = csrfToken;
-    this.debounce = debounce;
-    this.timeout = timeout;
-    this.interval = interval;
     this.timer = null;
     this.deadlineTimer = null;
     this.dirtySince = null;
     this.acknowledged = null;
     this.lastPreserved = null;
-    this.retired = false;
     this.submitting = false;
+    this.hidden = false;
     this.revision = 0;
     this.pending = false;
     this.failed = null;
@@ -56,7 +69,7 @@ export default class DraftRuntime {
     if (this.destroyed) return;
     this.code = code;
     this.state = state;
-    this.onState({ state, code, lastPreserved: this.lastPreserved });
+    this.onState({ state, code });
   }
 
   changed() {
@@ -77,12 +90,12 @@ export default class DraftRuntime {
   }
 
   schedule() {
-    if (this.destroyed || this.retired || this.submitting || this.blocked || this.inFlight || !this.pending) return;
+    if (this.destroyed || this.submitting || this.blocked || this.inFlight || !this.pending) return;
     const due = () => { this.stopTimers(); this.flush(); };
     clearTimeout(this.timer);
-    this.timer = setTimeout(due, this.debounce);
+    this.timer = setTimeout(due, this.hidden ? 0 : DEBOUNCE);
     if (this.deadlineTimer === null) {
-      this.deadlineTimer = setTimeout(due, Math.max(0, this.interval - (Date.now() - this.dirtySince)));
+      this.deadlineTimer = setTimeout(due, Math.max(0, this.binding.interval - (Date.now() - this.dirtySince)));
     }
   }
 
@@ -99,6 +112,26 @@ export default class DraftRuntime {
   }
 
   /**
+   * Autosave at once while the page is hidden. A hidden page can be frozen or closed without notice,
+   * so its timers may never run again.
+   */
+  hide() {
+    if (this.destroyed) return;
+    this.hidden = true;
+    if (this.submitting) return;
+    this.stopTimers();
+    if (this.failed) this.retry();
+    else this.flush();
+  }
+
+  /**
+   * Wait for a pause in typing again, now that the page is shown.
+   */
+  show() {
+    this.hidden = false;
+  }
+
+  /**
    * Send one request to the draft endpoint.
    *
    * @param {string} operation  The operation, e.g. preserve.
@@ -109,17 +142,22 @@ export default class DraftRuntime {
   async request(operation, data) {
     if (this.destroyed) throw new DOMException('Disposed form', 'AbortError');
     const controller = new AbortController();
+    const payload = JSON.stringify(data);
+    // A request of a hidden page is completed even when the page is closed meanwhile, as far as browsers allow.
+    const keepalive = this.hidden && new TextEncoder().encode(payload).length <= KEEPALIVE_BYTES;
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.timeout);
-    this.requests.add(controller);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT);
+    // Disposing the form cancels its requests, except the one that is to outlive the page.
+    if (!keepalive) this.requests.add(controller);
     try {
       const url = new URL(this.binding.endpoint, globalThis.location.href);
       url.searchParams.set('task', `draft.${operation}`);
-      const response = await this.fetcher(url.toString(), {
+      const response = await fetch(url.toString(), {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken() },
-        body: JSON.stringify(data),
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': Joomla.getOptions('csrf.token') },
+        body: payload,
+        keepalive,
         signal: controller.signal,
       });
       const body = await response.json();
@@ -139,20 +177,14 @@ export default class DraftRuntime {
   }
 
   flush(retry = false) {
-    if (this.destroyed || this.retired || this.inFlight || (this.blocked && !retry) || (!this.pending && !this.failed)) {
+    if (this.destroyed || this.inFlight || (this.blocked && !retry) || (!this.pending && !this.failed)) {
       return this.inFlight || Promise.resolve(false);
     }
     this.stopTimers();
-    let snapshot;
-    try {
-      snapshot = retry && this.failed
-        ? this.failed
-        : { draft_id: this.binding.draftId, client_revision: this.revision, payload: this.capture() };
-    } catch (error) {
-      this.blocked = true;
-      this.status('unavailable', 'unsupported_controls');
-      return Promise.resolve(false);
-    }
+    // A retry sends the failed values again, or the newer values when the form changed since.
+    const snapshot = retry && this.failed && !this.pending
+      ? this.failed
+      : { draft_id: this.binding.draftId, client_revision: this.revision, payload: this.capture() };
     if (snapshot.client_revision === this.revision) {
       this.pending = false;
       this.dirtySince = null;
@@ -173,7 +205,8 @@ export default class DraftRuntime {
     this.status('preserving');
     this.inFlight = (async () => {
       try {
-        const result = await (undone ? this.removeDraft() : this.request('preserve', snapshot));
+        // The form keeps its draft ID, so a later edit stores the removed draft again.
+        const result = await (undone ? this.discard(this.binding.draftId) : this.request('preserve', snapshot));
         if (this.destroyed || epoch !== this.epoch) return false;
         this.failed = null;
         this.lastPreserved = undone ? null : result.updated_at;
@@ -195,18 +228,6 @@ export default class DraftRuntime {
       }
     })();
     return this.inFlight;
-  }
-
-  /**
-   * Remove the stored draft of this form. The form keeps its draft ID, so a later edit stores it again.
-   */
-  async removeDraft() {
-    try {
-      await this.request('discard', { draft_id: this.binding.draftId });
-    } catch (error) {
-      // A draft that is not stored needs no removal.
-      if (error.code !== 'draft_not_found') throw error;
-    }
   }
 
   async candidates() {
@@ -243,22 +264,18 @@ export default class DraftRuntime {
     try {
       await this.request('discard', { draft_id: id });
     } catch (error) {
-      // Missing and foreign IDs have the same response; an absent choice can be dismissed.
+      // Missing and foreign IDs have the same response, and a draft that is not stored needs no removal.
       if (error.code !== 'draft_not_found') throw error;
-    }
-    if (id === this.binding.draftId) {
-      this.epoch += 1;
-      this.blocked = true;
-      this.pending = false;
-      this.failed = null;
-      this.retired = true;
-      this.stopTimers();
-      this.status('discarded');
     }
   }
 
+  /**
+   * Try a failed autosave again. Only a failure to reach the server is tried again, never while the form is saved.
+   *
+   * @returns {Promise<boolean>} Whether the values were autosaved.
+   */
   retry() {
-    if (this.state !== 'offline') return Promise.resolve(false);
+    if (this.destroyed || this.submitting || this.state !== 'offline' || !this.failed) return Promise.resolve(false);
     this.blocked = false;
     return this.flush(true);
   }

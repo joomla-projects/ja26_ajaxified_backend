@@ -4,19 +4,27 @@
  */
 
 /**
- * Read the jform values of a form as the name and value pairs the browser submits.
+ * The editors that show the content of their field.
  *
- * Disabled controls and files are not part of a submitted form, so they are not read.
- * An editor's textarea is updated only when the form is submitted, so editor content
- * comes from the Joomla editor API, unless the editor is toggled off and its textarea is shown.
+ * @type {WeakSet<Object>}
+ */
+const loaded = new WeakSet();
+
+/**
+ * Read the content of the editors of a form that have started, by field name.
+ *
+ * An editor's textarea is updated only when the form is submitted, so editor content comes from the
+ * Joomla editor API. An editor that has not started yet, or is toggled off and shows its textarea, is not read.
+ * Editors register with the API before they load the content of their field, and report no content until then,
+ * e.g. TinyMCE, so an editor that reports none while its field holds content is still loading.
  *
  * @param {HTMLFormElement} form     The edit form.
  * @param {Object}          editors  The Joomla editor API.
  *
- * @returns {Array<Array<string>>}
+ * @returns {Map<string, string>}
  */
-export function capture(form, editors) {
-  const contents = {};
+export function editorContents(form, editors) {
+  const contents = new Map();
 
   Object.values(editors?.instances || {}).forEach((editor) => {
     const element = form.ownerDocument.getElementById(editor.getId());
@@ -26,12 +34,35 @@ export function capture(form, editors) {
     }
 
     try {
-      contents[element.name] = editor.getValue();
+      const content = editor.getValue();
+
+      if (content !== '' || element.value.trim() === '') {
+        loaded.add(editor);
+      }
+
+      if (loaded.has(editor)) {
+        contents.set(element.name, content);
+      }
     } catch (error) {
-      // Keep the textarea value when the editor cannot provide its content.
+      // The editor has not started yet, so its textarea holds the content.
     }
   });
 
+  return contents;
+}
+
+/**
+ * Read the jform values of a form as the name and value pairs the browser submits.
+ *
+ * Disabled controls and files are not part of a submitted form, so they are not read.
+ *
+ * @param {HTMLFormElement} form     The edit form.
+ * @param {Object}          editors  The Joomla editor API.
+ *
+ * @returns {Array<Array<string>>}
+ */
+export function capture(form, editors) {
+  const contents = editorContents(form, editors);
   const pairs = [];
 
   new FormData(form).forEach((value, name) => {
@@ -39,7 +70,7 @@ export function capture(form, editors) {
       return;
     }
 
-    pairs.push([name, typeof contents[name] === 'string' ? contents[name] : value]);
+    pairs.push([name, contents.has(name) ? contents.get(name) : value]);
   });
 
   return pairs;
@@ -49,33 +80,24 @@ export function capture(form, editors) {
  * Call back when the form may have changed.
  *
  * Form controls report changes with input and change events. Editors in an iframe do not,
- * so the callback also runs on a timer and when the page is hidden.
+ * so the callback also runs on a timer, as often as a pause in typing is autosaved.
  *
  * @param {HTMLFormElement} form      The edit form.
- * @param {Function}        callback  Receives true when the user changed a form control.
+ * @param {Function}        callback  Checks the form.
  * @param {number}          interval  Milliseconds between timed checks.
  *
  * @returns {Function} Stops watching.
  */
-export function watch(form, callback, interval = 5000) {
+export function watch(form, callback, interval = 2000) {
   const view = form.ownerDocument.defaultView;
-  const changed = () => callback(true);
-  const check = () => callback(false);
-  const hidden = () => {
-    if (form.ownerDocument.visibilityState === 'hidden') {
-      callback(false);
-    }
-  };
-  const timer = view.setInterval(check, interval);
+  const timer = view.setInterval(callback, interval);
 
-  form.addEventListener('input', changed);
-  form.addEventListener('change', changed);
-  form.ownerDocument.addEventListener('visibilitychange', hidden);
+  form.addEventListener('input', callback);
+  form.addEventListener('change', callback);
 
   return () => {
     view.clearInterval(timer);
-    form.removeEventListener('input', changed);
-    form.removeEventListener('change', changed);
-    form.ownerDocument.removeEventListener('visibilitychange', hidden);
+    form.removeEventListener('input', callback);
+    form.removeEventListener('change', callback);
   };
 }

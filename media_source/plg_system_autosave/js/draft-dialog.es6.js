@@ -29,20 +29,30 @@ export const fromTemplate = (ui, name) => {
 export const messageArea = (ui) => ui.ownerDocument.getElementById('system-message-container') || ui;
 
 /**
- * Get the message of an error code, as the status of the draft controls explains it.
- * Other errors, such as a server that cannot be reached, have one general message.
+ * The language keys of the errors that the user can act on, by error code.
+ */
+const ERRORS = {
+  authentication_required: 'AUTH',
+  invalid_token: 'AUTH',
+  forbidden: 'ACCESS',
+  checkout_conflict: 'CHECKOUT',
+  base_revision_conflict: 'BASE',
+  draft_not_found: 'EXPIRED',
+  target_not_found: 'EXPIRED',
+  draft_expired: 'EXPIRED',
+  draft_retired: 'EXPIRED',
+  payload_too_large: 'SIZE',
+};
+
+/**
+ * Get the message of an error code. Other errors, such as a server that cannot be reached, have the given message.
  *
- * @param {HTMLElement} ui    The draft controls.
- * @param {string}      code  The error code.
+ * @param {string} code      The error code.
+ * @param {string} fallback  The language key suffix of other errors.
  *
  * @returns {string}
  */
-export const errorMessage = (ui, code) => {
-  const element = Array.from(ui.querySelectorAll('[data-draft-error]'))
-    .find((item) => item.dataset.draftError.split(' ').includes(code));
-
-  return element ? element.textContent.trim() : Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_TRANSPORT');
-};
+export const errorMessage = (code, fallback = 'TRANSPORT') => Joomla.Text._(`PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_${ERRORS[code] || fallback}`);
 
 /**
  * Show the drafts in a dialog that works like the Versions dialog: a toolbar above a list with checkboxes.
@@ -268,11 +278,7 @@ export function openDrafts({
           gone.push(ids[0]);
           notify('warning', 'PLG_SYSTEM_AUTOSAVE_DIALOG_UNAVAILABLE');
         } else {
-          const text = errorMessage(ui, error.code);
-
-          if (text) {
-            Joomla.renderMessages({ error: [text] }, messages);
-          }
+          Joomla.renderMessages({ error: [errorMessage(error.code)] }, messages);
         }
       }
     } finally {

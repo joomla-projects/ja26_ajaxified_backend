@@ -11,8 +11,8 @@
 namespace Joomla\Tests\Unit\Libraries\Cms\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
-use Joomla\CMS\Autosave\AutosaveContextResolver;
 use Joomla\CMS\Autosave\AutosaveException;
+use Joomla\CMS\Autosave\DraftProvider;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Component\ComponentRecord;
 use Joomla\CMS\Extension\MVCComponent;
@@ -22,11 +22,11 @@ use Joomla\Tests\Unit\UnitTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
- * Tests that only the contexts an enabled component declares keep drafts.
+ * Only the contexts that an enabled component declares have a draft provider.
  *
  * @since  __DEPLOY_VERSION__
  */
-class AutosaveContextResolverTest extends UnitTestCase
+class DraftProviderTest extends UnitTestCase
 {
     private mixed $previousComponents;
 
@@ -53,7 +53,7 @@ class AutosaveContextResolverTest extends UnitTestCase
         $application->expects($this->once())->method('bootComponent')->with('com_example')
             ->willReturn($this->component(['com_example.record' => ['scope' => ['extension']]]));
 
-        $this->assertSame('com_example.record', (new AutosaveContextResolver($application))->resolve('com_example.record')->getContext());
+        $this->assertInstanceOf(DraftProvider::class, DraftProvider::resolve($application, 'com_example.record'));
     }
 
     public static function unsupportedProvider(): array
@@ -110,7 +110,7 @@ class AutosaveContextResolverTest extends UnitTestCase
     private function assertUnsupported(CMSApplicationInterface $application, string $context): void
     {
         try {
-            (new AutosaveContextResolver($application))->resolve($context);
+            DraftProvider::resolve($application, $context);
             $this->fail('The unsupported context was accepted.');
         } catch (AutosaveException $exception) {
             $this->assertSame('unsupported_context', $exception->getErrorCode());

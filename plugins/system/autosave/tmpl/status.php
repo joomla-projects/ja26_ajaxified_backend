@@ -16,7 +16,7 @@ use Joomla\CMS\Language\Text;
 /**
  * The autosave status, shown at the end of the page toolbar, which stays in sight while the form scrolls.
  *
- * Routine autosaves change the text silently; only a state that needs attention is announced.
+ * The text changes silently: a state that needs attention is also reported as a message, which is announced.
  * An unchanged form shows nothing.
  */
 $statusStates = [
@@ -28,10 +28,9 @@ $statusStates = [
     'offline'     => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_OFFLINE', 'icon-exclamation-triangle'],
     'conflict'    => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_CONFLICT', 'icon-exclamation-triangle'],
     'unavailable' => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_UNAVAILABLE', 'icon-exclamation-triangle'],
-    'discarded'   => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_DISCARDED', 'icon-times'],
 ];
 ?>
-<div id="<?php echo DraftView::CONTROLS_ID; ?>-status" class="d-flex align-items-center gap-2 ms-3" data-draft-status-bar>
+<div id="<?php echo DraftView::CONTROLS_ID; ?>-status" class="d-flex align-items-center gap-2 ms-3">
     <span data-draft-status aria-busy="false" title="<?php echo htmlspecialchars(Text::_('PLG_SYSTEM_AUTOSAVE_DRAFT_SAVE_HELP'), ENT_QUOTES, 'UTF-8'); ?>">
         <?php foreach ($statusStates as $statusState => [$statusText, $statusIcon]) : ?>
             <span data-draft-state="<?php echo $statusState; ?>" <?php echo $statusState === 'unavailable' ? '' : 'hidden'; ?>>
@@ -42,9 +41,4 @@ $statusStates = [
             </span>
         <?php endforeach; ?>
     </span>
-    <button type="button" class="btn btn-primary" data-draft-action="retry" hidden>
-        <span class="icon-refresh" aria-hidden="true"></span>
-        <?php echo Text::_('PLG_SYSTEM_AUTOSAVE_ACTION_RETRY'); ?>
-    </button>
-    <span class="visually-hidden" role="status" data-draft-announce></span>
 </div>
