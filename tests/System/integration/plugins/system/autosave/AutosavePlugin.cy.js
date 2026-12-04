@@ -19,9 +19,14 @@ describe('Test that the autosave system plugin', () => {
   });
 
   // A page that is left autosaves with a request that the browser completes after the page is gone, so Cypress may
-  // not report its answer. The stored draft is read instead, once the server has written it.
+  // not report it, e.g. in Chrome, or only seconds later. The stored draft is read instead, once the server has
+  // written it.
   const storedDraft = (id, attempts = 50) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${id}'`)
-    .then((rows) => (rows.length || attempts === 1 ? rows : storedDraft(id, attempts - 1)));
+    .then((rows) => {
+      if (rows.length || attempts === 1) return rows;
+      // eslint-disable-next-line cypress/no-unnecessary-waiting -- Cypress does not retry a database query.
+      return cy.wait(200, { log: false }).then(() => storedDraft(id, attempts - 1));
+    });
 
   beforeEach(() => {
     draftIds = [];
@@ -420,8 +425,10 @@ describe('Test that the autosave system plugin', () => {
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
       // setValue() fires no DOM event; the editor content is read through the editor API when the form is captured.
-      // TinyMCE ignores content that is set before it has loaded the content of its field.
-      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body');
+      // TinyMCE ignores content that is set before it has loaded the content of its field. The user works in the
+      // editor, which makes it the active editor.
+      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body')
+        .then((body) => cy.wrap(body).click());
       cy.window().then((win) => {
         win.Joomla.editors.instances.jform_articletext.setValue('<p>Unsaved editor body</p>');
       });
@@ -468,7 +475,6 @@ describe('Test that the autosave system plugin', () => {
     cy.reload();
     rememberDraft();
     cy.wait('@detectDraft');
-    cy.wait('@preserveDraft').then(({ request }) => expect(request.body.draft_id).to.equal(draftIds[0]));
     cy.then(() => storedDraft(draftIds[0])).then((rows) => {
       expect(rows).to.have.length(1);
       expect(Object.fromEntries(JSON.parse(rows[0].payload))['jform[alias]']).to.equal('autosave-left-page');

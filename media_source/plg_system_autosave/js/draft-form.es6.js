@@ -182,17 +182,19 @@ const mountDraftForm = (form, configuration) => {
   });
 
   /**
-   * Editors rewrite their content when they start, e.g. an empty editor reports nothing where its textarea
-   * held whitespace. The content an editor first reports is the content the form opened with, unless the
-   * user already works in that editor.
+   * Editors rewrite their content while they start, e.g. an empty TinyMCE reports nothing, then its own empty
+   * paragraph, then nothing again. The user works in an editor through the editor API, which makes it the active
+   * editor, e.g. on focus or with an editor button. Until then, the content an editor reports is the content the
+   * form opened with.
    */
   const started = new Set();
+  const worked = new Set();
   const settleEditors = () => {
     const active = editors?.getActive?.()?.getId?.();
     editorContents(form, editors).forEach((content, name) => {
-      if (started.has(name)) return;
       started.add(name);
-      if (continued || form.elements.namedItem(name)?.id === active) return;
+      if (form.elements.namedItem(name)?.id === active) worked.add(name);
+      if (continued || worked.has(name)) return;
       initial = initial.map(([field, value]) => [field, field === name ? content : value]);
     });
   };
