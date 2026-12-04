@@ -64,8 +64,10 @@ const keep = (configuration) => {
 };
 
 /**
- * Get the draft that the form of a new item kept in this browser tab, when the page is reloaded or restored.
- * A new form that is opened starts fresh, so it offers no draft.
+ * Get the draft that the form of a new item kept in this browser tab, when the tab shows the form again: the page
+ * is reloaded or restored, or opened from its own address. Joomla does that after the session expired: the
+ * reloaded page shows the login form, and the login returns to the page (mod_login). A new form that is opened,
+ * e.g. with New from the list, starts fresh, so it offers no draft.
  *
  * @param {Object} configuration  The form configuration.
  *
@@ -74,8 +76,9 @@ const keep = (configuration) => {
 const keptDraft = (configuration) => {
   try {
     const navigation = globalThis.performance.getEntriesByType('navigation')[0]?.type;
+    const again = ['reload', 'back_forward'].includes(navigation) || globalThis.document.referrer === globalThis.location.href;
     const value = JSON.parse(globalThis.sessionStorage.getItem(KEPT));
-    const kept = configuration.creating && ['reload', 'back_forward'].includes(navigation) && value?.context === configuration.context;
+    const kept = configuration.creating && again && value?.context === configuration.context;
     return kept && typeof value.draftId === 'string' ? value.draftId : null;
   } catch (error) {
     return null;
@@ -131,10 +134,13 @@ const mountDraftForm = (form, configuration) => {
       kept = true;
       keep(configuration);
     }
+    // From the first change until it is autosaved, the status shows "Autosaving...": changes wait for a pause in
+    // typing and are then autosaved. Both show the same element, so its spinner turns without interruption.
+    const shown = state === 'dirty' ? 'preserving' : state;
     nodes('[data-draft-state]').forEach((element) => {
-      element.hidden = element.dataset.draftState !== state;
+      element.hidden = element.dataset.draftState !== shown;
     });
-    node('[data-draft-status]').setAttribute('aria-busy', String(['detecting', 'dirty', 'preserving'].includes(state)));
+    node('[data-draft-status]').setAttribute('aria-busy', String(['detecting', 'preserving'].includes(shown)));
     report(state, code);
     // A server that cannot be reached is tried again after the interval, and no more often.
     clearTimeout(recovery);
@@ -202,6 +208,15 @@ const mountDraftForm = (form, configuration) => {
     runtime.changed();
   };
   disposers.push(watch(form, check));
+
+  // A choice in a list, a checkbox or a switch, a text field that is left, or the editor that is left finishes
+  // a change, so it is autosaved soon, without waiting for a pause in typing.
+  const finished = () => {
+    check();
+    runtime.finished();
+  };
+  listen(form, 'change', finished);
+  listen(form, 'focusout', finished);
 
   // A hidden page can be frozen or closed without notice, so its changes are autosaved at once.
   listen(form.ownerDocument, 'visibilitychange', () => {
@@ -450,7 +465,19 @@ const mountDraftForm = (form, configuration) => {
     disposers.forEach((stop) => stop());
   };
 
+  // The page is left: closed, reloaded or replaced. The browser hides it only after pagehide, when the form is
+  // disposed, so changes that are not autosaved yet are sent now, with a request that outlives the page.
   listen(globalThis.window, 'pagehide', (event) => {
+    check();
+    const autosaving = runtime.pending || runtime.inFlight;
+    // The page will not show that its last values are autosaved, so this browser tab keeps the draft now.
+    if (autosaving && configuration.creating && !kept) keep(configuration);
+    // The native reload task shows this form again with its values, e.g. after the field type or the category
+    // changed, as a failed save does. That form continues the draft of this page.
+    if ((autosaving || runtime.lastPreserved) && form.elements.namedItem('task')?.value === configuration.reloadTask) {
+      handOver(configuration, configuration.draftId, false);
+    }
+    runtime.leave();
     if (event.persisted) {
       // A cached document has an old writer and possibly expired access. Obtain a fresh native form.
       globalThis.window.addEventListener('pageshow', (restoredPage) => {

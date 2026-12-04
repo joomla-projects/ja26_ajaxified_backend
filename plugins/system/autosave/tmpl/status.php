@@ -17,12 +17,12 @@ use Joomla\CMS\Language\Text;
  * The autosave status, shown at the end of the page toolbar, which stays in sight while the form scrolls.
  *
  * The text changes silently: a state that needs attention is also reported as a message, which is announced.
- * An unchanged form shows nothing.
+ * An unchanged form shows nothing. From the first change until it is autosaved, the status shows "Autosaving...",
+ * then "Autosaved".
  */
 $statusStates = [
     'clean'       => [null, null],
     'detecting'   => [null, null],
-    'dirty'       => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_PRESERVING', 'icon-spinner icon-spin'],
     'preserving'  => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_PRESERVING', 'icon-spinner icon-spin'],
     'preserved'   => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_PRESERVED', 'icon-check'],
     'offline'     => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_OFFLINE', 'icon-exclamation-triangle'],

@@ -80,7 +80,7 @@ export function capture(form, editors) {
  * Call back when the form may have changed.
  *
  * Form controls report changes with input and change events. Editors in an iframe do not,
- * so the callback also runs on a timer, as often as a pause in typing is autosaved.
+ * so the callback also runs on a timer, as often as a pause in typing is autosaved: every second.
  *
  * @param {HTMLFormElement} form      The edit form.
  * @param {Function}        callback  Checks the form.
@@ -88,7 +88,7 @@ export function capture(form, editors) {
  *
  * @returns {Function} Stops watching.
  */
-export function watch(form, callback, interval = 2000) {
+export function watch(form, callback, interval = 1000) {
   const view = form.ownerDocument.defaultView;
   const timer = view.setInterval(callback, interval);
 

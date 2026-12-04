@@ -5,19 +5,30 @@
 
 describe('Test that the autosave system plugin', () => {
   let draftIds;
+  // A page autosaves its last changes when it is left, which can be after its test ended. Those requests are
+  // not waited for by the next test, and the drafts of the earlier tests are deleted again after each test.
+  const allDraftIds = [];
 
-  // Each page of an edit form has its own draft, which the test deletes afterwards.
+  // Each page of an edit form has its own draft, which the tests delete.
   const rememberDraft = () => cy.window().then((win) => {
     const binding = win.Joomla.getOptions('plg_system_autosave');
     expect(binding.available).to.equal(true);
     expect(binding.draftId).to.match(/^[a-f0-9]{32}$/);
     draftIds.push(binding.draftId);
+    allDraftIds.push(binding.draftId);
   });
+
+  // A page that is left autosaves with a request that the browser completes after the page is gone, so Cypress may
+  // not report its answer. The stored draft is read instead, once the server has written it.
+  const storedDraft = (id, attempts = 50) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${id}'`)
+    .then((rows) => (rows.length || attempts === 1 ? rows : storedDraft(id, attempts - 1)));
 
   beforeEach(() => {
     draftIds = [];
     cy.doAdministratorLogin();
     cy.intercept('POST', '**/administrator/index.php*', (request) => {
+      const draftId = request.body?.draft_id;
+      if (allDraftIds.includes(draftId) && !draftIds.includes(draftId)) return;
       const task = new URL(request.url).searchParams.get('task');
       if (task === 'draft.detect') request.alias = 'detectDraft';
       if (task === 'draft.preserve') request.alias = 'preserveDraft';
@@ -26,7 +37,7 @@ describe('Test that the autosave system plugin', () => {
   });
 
   afterEach(() => {
-    draftIds.forEach((id) => cy.task('queryDB', `DELETE FROM #__autosave_drafts WHERE draft_id = '${id}'`));
+    cy.task('queryDB', `DELETE FROM #__autosave_drafts WHERE draft_id IN ('${allDraftIds.join("','")}')`);
     cy.task('queryDB', "DELETE FROM #__content WHERE title IN ('Autosave fixture', 'Recovered autosave title', 'Recovered autosave title, continued')");
   });
 
@@ -57,11 +68,23 @@ describe('Test that the autosave system plugin', () => {
         request.continue((reply) => reply.setDelay(500));
       }
     });
+    // From the first change until it is autosaved, the status shows "Autosaving...". The state is read once,
+    // without retrying, so it is the state shown right after typing.
+    const shownState = () => cy.get('#plg-system-autosave-status [data-draft-state]:not([hidden])')
+      .then(($state) => $state.attr('data-draft-state'));
     cy.get('#jform_alias').type('autosave-status-fixture');
+    shownState().should('equal', 'preserving');
     cy.get('[data-draft-state="preserving"]').should('be.visible').and('contain.text', 'Autosaving...');
+    cy.get('[data-draft-status]').should('have.attr', 'aria-busy', 'true');
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="preserved"]').should('be.visible').and('contain.text', 'Autosaved')
       .find('.icon-check').should('exist');
+    cy.get('[data-draft-status]').should('have.attr', 'aria-busy', 'false');
+    cy.get('#jform_alias').type('-continued');
+    shownState().should('equal', 'preserving');
+    cy.get('[data-draft-status]').should('have.attr', 'aria-busy', 'true');
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    cy.get('[data-draft-state="preserved"]').should('be.visible');
     // A routine autosave is not reported.
     cy.get('#system-message-container joomla-alert[type="warning"]').should('not.exist');
   });
@@ -135,6 +158,28 @@ describe('Test that the autosave system plugin', () => {
     rememberDraft();
   });
 
+  it('can offer the unsaved new article after the session expired and the user logged in again', () => {
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    cy.get('#jform_alias').clear().type('autosave-expired-session');
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // Without its session, the reloaded page shows the login form, as after the session expired. The login
+    // returns to the page.
+    cy.clearCookies();
+    cy.reload();
+    cy.get('#mod-login-username').type(Cypress.expose('username'));
+    cy.get('#mod-login-password').type(Cypress.expose('password'), { log: false });
+    cy.get('#btn-login-submit').click();
+    cy.get('form[name="adminForm"] #jform_alias').should('have.value', '');
+    rememberDraft();
+    cy.wait('@detectDraft').then(({ request, response }) => {
+      expect(request.body.source_id).to.equal(draftIds[0]);
+      expect(response.body.data.candidates.map((candidate) => candidate.draft_id)).to.deep.equal([draftIds[0]]);
+    });
+    cy.get('#system-message-container [data-draft-alert]').should('be.visible');
+  });
+
   it('can keep an unsaved new article without saving it', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     rememberDraft();
@@ -175,8 +220,10 @@ describe('Test that the autosave system plugin', () => {
       // The confirmation is shown once the draft is read, as it says whether the item was saved since.
       cy.get('.joomla-dialog-confirm button[data-button-ok]').should('be.visible');
       cy.clickDialogConfirm(true);
-      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      // The form that is left autosaves the access chosen meanwhile, and Cypress may not report the answer of that
+      // request. So the restored form, which continues the restored draft, is checked on the page.
       cy.get('#jform_title').should('have.value', 'Recovered autosave title');
+      cy.get('[data-draft-state="preserved"]').should('be.visible');
       rememberDraft();
       // The draft is the whole form, so its access replaces the access chosen after reopening.
       cy.get('#jform_access option:selected').should('have.text', 'Public');
@@ -318,6 +365,36 @@ describe('Test that the autosave system plugin', () => {
     });
   });
 
+  it('continues the draft when a change of the field type reloads the form', () => {
+    cy.visit('/administrator/index.php?option=com_fields&task=field.add&context=com_content.article');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    cy.get('#jform_title').type('Autosave fixture');
+    // The native reload task shows the form of the new type with the values of the form, which continues the draft.
+    cy.get('#jform_type').select('list');
+    cy.wait('@discardDraft');
+    cy.wait('@detectDraft');
+    rememberDraft();
+    cy.get('#jform_type').should('have.value', 'list');
+    cy.get('#jform_title').should('have.value', 'Autosave fixture');
+    cy.get('[data-draft-state="preserved"]').should('be.visible');
+    cy.get('[data-draft-alert]').should('not.exist');
+    cy.then(() => cy.task('queryDB', `SELECT draft_id, payload FROM #__autosave_drafts WHERE draft_id IN ('${draftIds[0]}', '${draftIds[1]}')`))
+      .then((rows) => {
+        expect(rows).to.have.length(1);
+        expect(rows[0].draft_id).to.equal(draftIds[1]);
+        const values = Object.fromEntries(JSON.parse(rows[0].payload));
+        expect(values['jform[title]']).to.equal('Autosave fixture');
+        expect(values['jform[type]']).to.equal('list');
+      });
+    // A reload offers the values of the new type, not the older values of the form before the change.
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates')
+      .then((candidates) => expect(candidates.map((candidate) => candidate.draft_id)).to.deep.equal([draftIds[1]]));
+    cy.clickToolbarButton('Cancel');
+  });
+
   it('keeps native saving available when autosave fails', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     rememberDraft();
@@ -376,10 +453,33 @@ describe('Test that the autosave system plugin', () => {
       rememberDraft();
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
-      // Five timed checks: a change that was detected would mark the form as changed at once.
+      // Ten timed checks: a change that was detected would mark the form as changed at once.
       cy.tick(10000);
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     });
+  });
+
+  it('can autosave the changes of a page that is left at once', () => {
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    // The page is reloaded before autosave waited for a pause in typing, so it autosaves as it is left.
+    cy.get('#jform_alias').type('autosave-left-page');
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft');
+    cy.wait('@preserveDraft').then(({ request }) => expect(request.body.draft_id).to.equal(draftIds[0]));
+    cy.then(() => storedDraft(draftIds[0])).then((rows) => {
+      expect(rows).to.have.length(1);
+      expect(Object.fromEntries(JSON.parse(rows[0].payload))['jform[alias]']).to.equal('autosave-left-page');
+    });
+    // This browser tab offers the kept draft of the new article when it is reloaded.
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+    cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+    cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="compare"]').click();
+    cy.get('joomla-dialog [data-draft-detail] table').should('contain.text', 'autosave-left-page');
   });
 
   it('removes the draft when the changes are undone', () => {

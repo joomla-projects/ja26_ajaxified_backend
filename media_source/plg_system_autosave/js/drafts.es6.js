@@ -18,9 +18,15 @@ const RETRYABLE = ['transport_failure', 'service_unavailable', 'internal_error']
 
 /**
  * Milliseconds without a change before a changed form is autosaved. Pauses between words are shorter,
- * so typing sends no request; a pause to think saves the form.
+ * so typing sends no request; a pause in typing saves the form.
  */
-const DEBOUNCE = 2000;
+const DEBOUNCE = 1000;
+
+/**
+ * Milliseconds before a finished change is autosaved: a choice in a list, a checkbox or a switch, or a field that
+ * is left. Changes made right after it, e.g. several tags chosen in a row, are autosaved with it.
+ */
+const FINISHED = 300;
 
 /** Milliseconds before a draft request is given up. */
 const TIMEOUT = 15000;
@@ -55,6 +61,7 @@ export default class DraftRuntime {
     this.hidden = false;
     this.revision = 0;
     this.pending = false;
+    this.finishedChange = false;
     this.failed = null;
     this.inFlight = null;
     this.requests = new Set();
@@ -76,9 +83,21 @@ export default class DraftRuntime {
     if (this.destroyed) return;
     this.revision += 1;
     this.pending = true;
+    // A change waits for a pause in typing, also after a finished change.
+    this.finishedChange = false;
     if (this.dirtySince === null) this.dirtySince = Date.now();
     if (this.blocked) return;
     this.status('dirty');
+    this.schedule();
+  }
+
+  /**
+   * Autosave the changes soon, without waiting for a pause in typing: the user finished a change, e.g. chose
+   * in a list or left a field.
+   */
+  finished() {
+    if (this.destroyed || !this.pending) return;
+    this.finishedChange = true;
     this.schedule();
   }
 
@@ -93,7 +112,9 @@ export default class DraftRuntime {
     if (this.destroyed || this.submitting || this.blocked || this.inFlight || !this.pending) return;
     const due = () => { this.stopTimers(); this.flush(); };
     clearTimeout(this.timer);
-    this.timer = setTimeout(due, this.hidden ? 0 : DEBOUNCE);
+    let delay = this.finishedChange ? FINISHED : DEBOUNCE;
+    if (this.hidden) delay = 0;
+    this.timer = setTimeout(due, delay);
     if (this.deadlineTimer === null) {
       this.deadlineTimer = setTimeout(due, Math.max(0, this.binding.interval - (Date.now() - this.dirtySince)));
     }
@@ -122,6 +143,19 @@ export default class DraftRuntime {
     this.stopTimers();
     if (this.failed) this.retry();
     else this.flush();
+  }
+
+  /**
+   * Autosave at once when the page is left. The requests of the page end with it, so the values of an autosave
+   * that runs are sent again, with the newer values, in a request that outlives the page.
+   */
+  leave() {
+    if (this.destroyed) return;
+    if (this.inFlight) {
+      this.inFlight = null;
+      this.pending = true;
+    }
+    this.hide();
   }
 
   /**
@@ -190,6 +224,7 @@ export default class DraftRuntime {
       : { draft_id: this.binding.draftId, client_revision: this.revision, payload: this.capture() };
     if (snapshot.client_revision === this.revision) {
       this.pending = false;
+      this.finishedChange = false;
       this.dirtySince = null;
     }
     if (!retry && this.acknowledged && same(snapshot.payload, this.acknowledged)) {

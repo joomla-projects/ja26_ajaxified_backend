@@ -323,11 +323,12 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
                 throw new \InvalidArgumentException('The Autosave request is invalid.');
             }
 
-            // Read the user state before closing the session, so this request cannot write an older session
-            // over a native save that ends meanwhile. The user state keeps the drafts of the forms that are shown.
+            // The request only reads the session: the user state keeps the drafts of the forms that are shown. It
+            // releases the session without writing it, as com_installer does for its update check, so it cannot
+            // write an older session over the request of a page that is saved or left meanwhile.
             $userState = $app->getSession()->get('registry');
             $userState = $userState instanceof Registry ? clone $userState : new Registry();
-            $app->getSession()->close();
+            $app->getSession()->abort();
 
             $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'), $userState);
             $event->updateEventResult(new JsonResponse($this->formatResult($result), null, false, true));

@@ -47,8 +47,9 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
     private bool $failModel = false;
     private array $descriptor;
     private string $draftId;
-    private bool $closed           = false;
-    private bool $closedBeforeLoad = false;
+    private bool $released           = false;
+    private bool $releasedBeforeLoad = false;
+    private bool $written            = false;
 
     // PluginHelper caches imports by dispatcher identity; keep identities unique for this process.
     private static array $dispatchers = [];
@@ -70,7 +71,7 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $factory = $this->createStub(MVCFactoryInterface::class);
         $factory->method('createModel')->willReturnCallback(function () use ($model) {
             $this->loads++;
-            $this->closedBeforeLoad = $this->closed;
+            $this->releasedBeforeLoad = $this->released;
 
             if ($this->failModel) {
                 throw new \RuntimeException('Private SQL and credentials');
@@ -156,11 +157,13 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         ];
     }
 
-    public function testFourOperationsUseOneNativeEnvelopeAndReleaseSessionBeforeProviderWork(): void
+    public function testFourOperationsUseOneNativeEnvelopeAndReleaseTheSessionUnwrittenBeforeProviderWork(): void
     {
         [$detect] = $this->request('draft.detect', ['draft_id' => $this->draftId]);
         $this->assertSame(1, $this->loads);
-        $this->assertTrue($this->closedBeforeLoad, 'The session is closed before the item is loaded.');
+        $this->assertTrue($this->releasedBeforeLoad, 'The session is released before the item is loaded.');
+        // A request that wrote the session could write an older session over the request of a page that is left.
+        $this->assertFalse($this->written, 'The session is released without writing it.');
         $this->assertTrue($detect['success']);
         $this->assertSame(['candidates' => [], 'conflict' => false], $detect['data']);
         [$obsolete, $headers] = $this->request('draft.detect', ['draft_id' => $this->draftId, 'cursor' => str_repeat('a', 32)]);
@@ -237,11 +240,16 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         $user->method('authorise')->with('core.login.admin')->willReturn($options['backend'] ?? true);
         // As User::getTimezone() does, the user always has a time zone, in which the endpoint shows dates.
         $user->method('getTimezone')->willReturn(new \DateTimeZone('UTC'));
-        $this->closed = false;
-        $session      = $this->createStub(SessionInterface::class);
+        $this->released = false;
+        $session        = $this->createStub(SessionInterface::class);
         $session->method('get')->willReturnCallback(fn (string $name) => $name === 'registry' ? $this->heldState() : null);
+        $session->method('abort')->willReturnCallback(function (): bool {
+            $this->released = true;
+
+            return true;
+        });
         $session->method('close')->willReturnCallback(function (): void {
-            $this->closed = true;
+            $this->written = true;
         });
         $headers = [];
         $app     = $this->createMock(CMSApplication::class);
