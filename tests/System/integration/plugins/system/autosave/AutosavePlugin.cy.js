@@ -425,10 +425,8 @@ describe('Test that the autosave system plugin', () => {
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
       // setValue() fires no DOM event; the editor content is read through the editor API when the form is captured.
-      // TinyMCE ignores content that is set before it has loaded the content of its field. The user works in the
-      // editor, which makes it the active editor.
-      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body')
-        .then((body) => cy.wrap(body).click());
+      // TinyMCE ignores content that is set before it has loaded the content of its field.
+      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body');
       cy.window().then((win) => {
         win.Joomla.editors.instances.jform_articletext.setValue('<p>Unsaved editor body</p>');
       });

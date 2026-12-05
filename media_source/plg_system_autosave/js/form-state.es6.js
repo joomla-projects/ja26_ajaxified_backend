@@ -16,7 +16,9 @@ const loaded = new WeakSet();
  * An editor's textarea is updated only when the form is submitted, so editor content comes from the
  * Joomla editor API. An editor that has not started yet, or is toggled off and shows its textarea, is not read.
  * Editors register with the API before they load the content of their field, and report no content until then,
- * e.g. TinyMCE, so an editor that reports none while its field holds content is still loading.
+ * e.g. TinyMCE, so an editor that reports none while its field was rendered with content is still loading. The
+ * rendered content is the field's default value: editors also write their own markup into the field, e.g. TinyMCE
+ * writes <p><br data-mce-bogus="1"></p> for no content when the page is left, which is no content of the form.
  *
  * @param {HTMLFormElement} form     The edit form.
  * @param {Object}          editors  The Joomla editor API.
@@ -36,7 +38,7 @@ export function editorContents(form, editors) {
     try {
       const content = editor.getValue();
 
-      if (content !== '' || element.value.trim() === '') {
+      if (content !== '' || element.defaultValue.trim() === '') {
         loaded.add(editor);
       }
 
