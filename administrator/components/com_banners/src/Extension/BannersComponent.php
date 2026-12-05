@@ -10,6 +10,7 @@
 
 namespace Joomla\Component\Banners\Administrator\Extension;
 
+use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceTrait;
 use Joomla\CMS\Component\Router\RouterServiceInterface;
@@ -35,6 +36,7 @@ use Psr\Container\ContainerInterface;
 class BannersComponent extends MVCComponent implements
     BootableExtensionInterface,
     CategoryServiceInterface,
+    AutosaveServiceInterface,
     RouterServiceInterface,
     TagServiceInterface
 {
@@ -43,6 +45,21 @@ class BannersComponent extends MVCComponent implements
     use CategoryServiceTrait, TagServiceTrait {
         CategoryServiceTrait::getTableNameForSection insteadof TagServiceTrait;
         CategoryServiceTrait::getStateColumnForSection insteadof TagServiceTrait;
+    }
+
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function getAutosaveContexts(): array
+    {
+        return [
+            'com_banners.banner' => [],
+            'com_banners.client' => [],
+        ];
     }
 
     /**

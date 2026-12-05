@@ -1,0 +1,281 @@
+<?php
+
+/**
+ * Joomla! Content Management System
+ *
+ * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ */
+
+namespace Joomla\CMS\Autosave;
+
+use Joomla\CMS\Application\CMSApplicationInterface;
+use Joomla\CMS\Application\CMSWebApplicationInterface;
+use Joomla\CMS\Component\ComponentHelper;
+use Joomla\CMS\Filter\InputFilter;
+use Joomla\CMS\Form\Form;
+use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
+use Joomla\CMS\MVC\Factory\MVCFactoryServiceInterface;
+use Joomla\CMS\MVC\Model\AdminModel;
+use Joomla\CMS\Table\Table;
+use Joomla\CMS\User\User;
+
+// phpcs:disable PSR1.Files.SideEffects
+\defined('_JEXEC') or die;
+// phpcs:enable PSR1.Files.SideEffects
+
+/**
+ * Describes the drafts of an item that an AdminModel saves to a table, e.g. an article.
+ *
+ * Access follows FormController: the form of an existing item is shown only while the controller holds its ID
+ * for editing, which FormController::edit() does after allowEdit() and the checkout succeeded. Like a native save,
+ * the later requests of the form do not need the ID to be held, so closing the item in another tab does not
+ * stop them.
+ *
+ * @since  __DEPLOY_VERSION__
+ */
+final class DraftProvider
+{
+    /**
+     * Table columns that change without the item itself being saved.
+     *
+     * Nested tables rewrite lft, rgt, level and path when other nodes move.
+     *
+     * @var    string[]
+     * @since  __DEPLOY_VERSION__
+     */
+    private const VOLATILE_COLUMNS = ['checked_out', 'checked_out_time', 'hits', 'lft', 'rgt', 'level', 'path'];
+
+    /**
+     * Constructor.
+     *
+     * @param   string                   $context      The draft context, e.g. com_content.article.
+     * @param   string[]                 $scope        The request variables that tell where a new item belongs, e.g. extension.
+     * @param   MVCFactoryInterface      $factory      The MVC factory of the component.
+     * @param   CMSApplicationInterface  $application  The administrator application.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function __construct(
+        private readonly string $context,
+        private readonly array $scope,
+        private readonly MVCFactoryInterface $factory,
+        private readonly CMSApplicationInterface $application
+    ) {
+    }
+
+    /**
+     * Get the provider of a context, e.g. com_content.article, that an enabled component declares.
+     *
+     * @param   CMSApplicationInterface  $application  The current application.
+     * @param   string                   $context      The context.
+     *
+     * @return  self
+     *
+     * @throws  AutosaveException  When no enabled component declares the context.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public static function resolve(CMSApplicationInterface $application, string $context): self
+    {
+        $option = strstr($context, '.', true);
+
+        try {
+            $component = $option && ComponentHelper::isEnabled($option) ? $application->bootComponent($option) : null;
+            $contexts  = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
+        } catch (\Throwable) {
+            $component = null;
+        }
+
+        if (!$component instanceof MVCFactoryServiceInterface || !\is_array($contexts[$context] ?? null)) {
+            throw new AutosaveException('unsupported_context', 'The Autosave context is not supported.');
+        }
+
+        $scope = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
+
+        return new self($context, $scope, $component->getMVCFactory(), $application);
+    }
+
+    /**
+     * Describe the saved item of a form that is displayed for editing and check the user's access to it.
+     *
+     * A draft stores the whole form, except password and file fields.
+     *
+     * @param   Form    $form  The prepared edit form.
+     * @param   object  $item  The form data, holding the ID of a saved item.
+     * @param   User    $user  The current user.
+     *
+     * @return  array{context: string, target: ?string, scope: array, revision: ?string}
+     *
+     * @throws  AutosaveException
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function describe(Form $form, object $item, User $user): array
+    {
+        $table  = $this->table();
+        $key    = $table->getKeyName();
+        $target = empty($item->$key) ? null : (string) $item->$key;
+        $scope  = [];
+
+        $this->authorise($user, $target);
+
+        // A saved item is identified by its ID; a new item by where it belongs, e.g. the workflow of a transition.
+        if ($target === null) {
+            $input = $this->application->getInput();
+
+            foreach ($this->scope as $name) {
+                $scope[$name] = $input->getCmd($name, InputFilter::getInstance()->clean((string) $form->getValue($name, null, ''), 'cmd'));
+            }
+        }
+
+        return $this->descriptor($table, $target, $scope, $user);
+    }
+
+    /**
+     * Describe the saved item of a draft again, for a later request of its form.
+     *
+     * @param   array{target_id: ?string, scope: array}  $binding  The draft of an item of this context.
+     * @param   User                                     $user     The current user, the owner of the draft.
+     *
+     * @return  array{context: string, target: ?string, scope: array, revision: ?string}
+     *
+     * @throws  AutosaveException
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function read(array $binding, User $user): array
+    {
+        $target = $binding['target_id'];
+
+        $this->authorise($user);
+
+        return $this->descriptor($this->table(), $target, $target === null ? $binding['scope'] : [], $user);
+    }
+
+    /**
+     * Get the table of the item from its model, as FormController::getModel() creates it.
+     *
+     * @return  Table
+     *
+     * @throws  AutosaveException  When the context has no AdminModel with a table.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function table(): Table
+    {
+        $model = $this->factory->createModel(substr($this->context, strpos($this->context, '.') + 1), 'Administrator', ['ignore_request' => true]);
+
+        if (!$model instanceof AdminModel) {
+            throw new AutosaveException('unsupported_context', 'The native model is unavailable.');
+        }
+
+        $table = $model->getTable();
+
+        if (!$table instanceof Table) {
+            throw new AutosaveException('unsupported_context', 'The native table is unavailable.');
+        }
+
+        return $table;
+    }
+
+    /**
+     * Describe the item with the revision of its saved row.
+     *
+     * Every save through the model writes the row, so the revision changes whenever the item is saved,
+     * also when only its tags or custom fields changed.
+     *
+     * @param   Table        $table   The table of the item.
+     * @param   string|null  $target  The item ID, or null for a new item.
+     * @param   array        $scope   Where a new item belongs.
+     * @param   User         $user    The current user.
+     *
+     * @return  array{context: string, target: ?string, scope: array, revision: ?string}
+     *
+     * @throws  AutosaveException  When the item is missing or checked out by another user.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function descriptor(Table $table, ?string $target, array $scope, User $user): array
+    {
+        $revision = null;
+
+        if ($target !== null) {
+            if (!$table->load($target)) {
+                throw new AutosaveException('target_not_found', 'The native record was not found.');
+            }
+
+            $row = [];
+
+            foreach (array_keys($table->getFields()) as $column) {
+                if (!\in_array($column, self::VOLATILE_COLUMNS, true)) {
+                    $row[$column] = $table->$column;
+                }
+            }
+
+            ksort($row);
+
+            $revision = hash('sha256', json_encode([$this->context, $target, $scope, $row], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
+            // Read the checkout without changing it.
+            $checkedOut = $table->getColumnAlias('checked_out');
+
+            if (!empty($table->$checkedOut) && (int) $table->$checkedOut !== (int) $user->id) {
+                throw new AutosaveException('checkout_conflict', 'The native record is checked out by another user.');
+            }
+        }
+
+        return [
+            'context'  => $this->context,
+            'target'   => $target,
+            'scope'    => $scope,
+            'revision' => $revision,
+        ];
+    }
+
+    /**
+     * Check that the user may keep drafts, and that the item of a displayed form is held for editing, as
+     * BaseController::checkEditId() checks it for the edit layout.
+     *
+     * A new item has no ID to hold, so like its native form it is not checked before FormController saves it.
+     *
+     * @param   User         $user    The user.
+     * @param   string|null  $target  The ID of the item whose form is displayed, or null.
+     *
+     * @return  void
+     *
+     * @throws  AutosaveException  When the user may not edit the item.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function authorise(User $user, ?string $target = null): void
+    {
+        if ((int) $user->id <= 0 || $user->guest) {
+            throw new AutosaveException('forbidden', 'Native component access is denied.');
+        }
+
+        if ($target === null) {
+            return;
+        }
+
+        $held = $this->application instanceof CMSWebApplicationInterface ? $this->application->getUserState($this->editKey()) : [];
+
+        if (!\in_array((int) $target, array_map('intval', (array) $held), true)) {
+            throw new AutosaveException('forbidden', 'The item is not open for editing.');
+        }
+    }
+
+    /**
+     * Get the user state key under which FormController holds the edited IDs, e.g. com_content.edit.article.id.
+     *
+     * @return  string
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function editKey(): string
+    {
+        [$option, $name] = explode('.', $this->context, 2);
+
+        return $option . '.edit.' . $name . '.id';
+    }
+}

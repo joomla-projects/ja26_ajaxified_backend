@@ -264,6 +264,7 @@ class ExtensionHelper
 
         // Core plugin extensions - privacy
         ['plugin', 'actionlogs', 'privacy', 0],
+        ['plugin', 'autosave', 'privacy', 0],
         ['plugin', 'consents', 'privacy', 0],
         ['plugin', 'contact', 'privacy', 0],
         ['plugin', 'content', 'privacy', 0],
@@ -298,6 +299,7 @@ class ExtensionHelper
         // Core plugin extensions - system
         ['plugin', 'accessibility', 'system', 0],
         ['plugin', 'actionlogs', 'system', 0],
+        ['plugin', 'autosave', 'system', 0],
         ['plugin', 'cache', 'system', 0],
         ['plugin', 'debug', 'system', 0],
         ['plugin', 'fields', 'system', 0],
@@ -322,6 +324,7 @@ class ExtensionHelper
         ['plugin', 'webauthn', 'system', 0],
 
         // Core plugin extensions - task scheduler
+        ['plugin', 'autosave', 'task', 0],
         ['plugin', 'checkfiles', 'task', 0],
         ['plugin', 'deleteactionlogs', 'task', 0],
         ['plugin', 'globalcheckin', 'task', 0],

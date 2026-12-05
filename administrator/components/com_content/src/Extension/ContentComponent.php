@@ -12,6 +12,7 @@ namespace Joomla\Component\Content\Administrator\Extension;
 
 use Joomla\CMS\Association\AssociationServiceInterface;
 use Joomla\CMS\Association\AssociationServiceTrait;
+use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceInterface;
 use Joomla\CMS\Categories\CategoryServiceTrait;
 use Joomla\CMS\Component\Router\RouterServiceInterface;
@@ -52,6 +53,7 @@ class ContentComponent extends MVCComponent implements
     CategoryServiceInterface,
     FieldsFormServiceInterface,
     AssociationServiceInterface,
+    AutosaveServiceInterface,
     SchemaorgServiceInterface,
     WorkflowServiceInterface,
     RouterServiceInterface,
@@ -209,6 +211,20 @@ class ContentComponent extends MVCComponent implements
         ];
 
         return $contexts;
+    }
+
+    /**
+     * Returns the contexts whose edit forms keep drafts.
+     *
+     * @return  array
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function getAutosaveContexts(): array
+    {
+        return [
+            'com_content.article' => [],
+        ];
     }
 
     /**
