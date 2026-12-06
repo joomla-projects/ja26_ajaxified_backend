@@ -218,7 +218,7 @@ final class DraftStore
      *
      * A form whose edits are undone stores a revision without values. The draft is then offered no more, and an
      * earlier revision that arrives later, e.g. a request of a page that was left, is refused by its revision. A
-     * draft that is gone, e.g. discarded, is not stored again.
+     * draft that is gone, e.g. expired, is not stored again.
      *
      * @param   array    $draft     The draft, as read() returns it.
      * @param   integer  $revision  The revision that the browser numbered these values with.
@@ -314,19 +314,22 @@ final class DraftStore
     }
 
     /**
-     * Delete a draft of its owner, as it was read or listed, and the owner's other unsaved drafts of the same item
-     * with the same values, which the list showed as this draft.
+     * Discard the values of a draft of its owner, as it was read or listed, and of the owner's other unsaved drafts of
+     * the same item with the same values, which the list showed as this draft.
      *
-     * A draft that changed since, e.g. in a form that is still open in another tab, holds newer work, so it is kept.
+     * The drafts are kept without values, as the draft of a form that is open but unchanged: each can be the draft of
+     * a form that is still open, e.g. in another tab, which continues to autosave in it. A draft without values is
+     * offered no more, and is deleted when its form is saved or when it expires. A draft that changed since it was
+     * read or listed holds newer work, so it keeps its values.
      *
      * @param   integer  $owner     The user ID of the owner.
      * @param   string   $id        The draft ID.
      * @param   integer  $revision  The revision of the draft that was read or listed.
-     * @param   string   $keep      The draft of the form that asks, which is never deleted.
+     * @param   string   $keep      The draft of the form that asks, which keeps its values.
      *
      * @return  void
      *
-     * @throws  AutosaveException  When the owner has no such draft, or it changed since.
+     * @throws  AutosaveException  When the owner has no such draft with values, or it changed since.
      *
      * @since   __DEPLOY_VERSION__
      */
@@ -334,35 +337,33 @@ final class DraftStore
     {
         $row = $this->load($owner, $id);
 
-        if ($row === null || $id === $keep) {
+        if ($row === null || $row['payload_digest'] === null || $id === $keep) {
             throw new AutosaveException('draft_not_found', 'The draft was not found.');
         }
 
-        $query = $this->db->createQuery()
-            ->delete($this->db->quoteName('#__autosave_drafts'))
-            ->where($this->db->quoteName('owner_id') . ' = :owner')
-            ->where($this->db->quoteName('draft_id') . ' = :draft')
+        $values = ['payload' => null, 'payload_digest' => null];
+        $query  = $this->update($row, $values)
+            ->where($this->db->quoteName('saved') . ' = 0')
             ->where($this->db->quoteName('client_revision') . ' = :revision')
-            ->bind(':owner', $owner, ParameterType::INTEGER)
-            ->bind(':draft', $id)
+            ->where($this->db->quoteName('payload_digest') . ' IS NOT NULL')
             ->bind(':revision', $revision, ParameterType::INTEGER);
         $this->db->setQuery($query)->execute();
 
         if ($this->db->getAffectedRows() !== 1) {
-            if ($this->load($owner, $id) === null) {
+            $current = $this->load($owner, $id);
+
+            if ($current === null || $current['payload_digest'] === null) {
                 throw new AutosaveException('draft_not_found', 'The draft was not found.');
             }
 
             throw new AutosaveException('draft_changed', 'The draft has changed since it was read.');
         }
 
-        if ($row['payload_digest'] === null) {
-            return;
-        }
-
-        // The deleted draft was read with the revision it had, so these are its values.
+        // The draft was read with the revision it had, so these are its values.
         $query = $this->sameItem($row)
-            ->delete($this->db->quoteName('#__autosave_drafts'))
+            ->update($this->db->quoteName('#__autosave_drafts'))
+            ->set($this->db->quoteName('payload') . ' = NULL')
+            ->set($this->db->quoteName('payload_digest') . ' = NULL')
             ->where($this->db->quoteName('saved') . ' = 0')
             ->where($this->db->quoteName('payload_digest') . ' = :digest')
             ->where($this->db->quoteName('draft_id') . ' <> :keep')
@@ -437,8 +438,9 @@ final class DraftStore
     /**
      * Get the digest that identifies the same values in other drafts and in the form that is shown.
      *
-     * A value of only whitespace counts as empty: an edit layout indents the textarea of an empty editor, which the
-     * form sends until its editor has started and then reports no content.
+     * The whitespace around a value does not count: an edit layout indents the content of an editor's textarea, e.g.
+     * the layout joomla.tinymce.textarea, which the form sends until its editor has started and then reports without
+     * that whitespace. So the values that a page shows before and after its editors started are the same.
      *
      * @param   array  $payload  The normalized form values.
      *
@@ -448,10 +450,7 @@ final class DraftStore
      */
     private static function digest(array $payload): string
     {
-        return hash('sha256', self::encode(array_map(
-            static fn (array $pair): array => [$pair[0], trim($pair[1]) === '' ? '' : $pair[1]],
-            $payload
-        )));
+        return hash('sha256', self::encode(array_map(static fn (array $pair): array => [$pair[0], trim($pair[1])], $payload)));
     }
 
     /**

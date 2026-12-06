@@ -95,6 +95,10 @@ describe('Test that the autosave system plugin', () => {
       // The restored form continues the work in its own draft and removes the restored draft, then detects the drafts.
       cy.wait('@discardDraft');
       cy.wait('@detectDraft');
+      // The restored draft keeps no values, so it is offered no more. Its form, e.g. in a tab that is still open, can
+      // go on autosaving in it.
+      cy.then(() => cy.task('queryDB', `SELECT saved, payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`))
+        .then((rows) => expect(rows.map((row) => [Number(row.saved), row.payload])).to.deep.equal([[0, null]]));
       // Autosave and restore never saved the article, so they created no version. Save creates one, as usual.
       versions().should('equal', 0);
       cy.clickToolbarButton('Save & Close');
@@ -250,7 +254,21 @@ describe('Test that the autosave system plugin', () => {
       .then((rows) => expect(Number(rows[0].total)).to.equal(1));
   });
 
-  it('does not autosave an untouched article', () => {
+  it('autosaves a change that only checks a checkbox', () => {
+    cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
+      cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      // An unchecked checkbox submits no value, so checking it only adds a value to the form.
+      cy.get('#jform_images_image_intro_alt_empty').check({ force: true });
+      cy.wait('@preserveDraft').then(({ request, response }) => {
+        expect(response.body.success).to.equal(true);
+        expect(Object.fromEntries(request.body.payload)).to.have.property('jform[images][image_intro_alt_empty]');
+      });
+    });
+  });
+
+  it('does not autosave an untouched article or module', () => {
     cy.db_createArticle({ title: 'Autosave fixture', introtext: '<p>Saved body</p>' }).then((article) => {
       // A controlled clock runs the timed checks of the form at once; editors still start with their own timers.
       cy.clock(Date.now(), ['setInterval']);
@@ -259,6 +277,16 @@ describe('Test that the autosave system plugin', () => {
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
       // Ten timed checks: a change that was detected would mark the form as changed at once.
+      cy.tick(10000);
+      cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
+    });
+    cy.db_createModule({ title: 'Autosave fixture', module: 'mod_custom' }).then((id) => {
+      restoreQueries.push(`DELETE FROM #__modules WHERE id = ${id}`, `DELETE FROM #__modules_menu WHERE moduleid = ${id}`);
+      cy.visit(`/administrator/index.php?option=com_modules&task=module.edit&id=${id}`);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      // The ordering of a module is loaded from the server after the page loaded, which adds its field to the form.
+      cy.get('joomla-field-module-order select option').should('exist');
       cy.tick(10000);
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     });

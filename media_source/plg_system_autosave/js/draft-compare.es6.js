@@ -241,19 +241,19 @@ export function compareDraft(form, current, draft) {
 }
 
 /**
- * Submit draft values to the reload task of the form, which shows them in the edit form without saving.
+ * Build the form that submits draft values to the reload task of the edit form, which shows them without saving.
  *
  * The control fields of the edit form are kept, such as the form token and the return URL. Passwords are never
  * part of a draft, so the passwords that the form shows are kept too, e.g. a saved API key, which a save would
- * otherwise clear. A password in a subform row that the draft does not have is left out with its row.
+ * otherwise clear. A password in a subform row that the draft does not have is left out with its row. The task
+ * field comes last, as Joomla.submitform() sets it.
  *
  * @param {HTMLFormElement}      form   The edit form.
- * @param {string}               task   The reload task, for example article.reload.
  * @param {Array<Array<string>>} pairs  The draft values.
  *
- * @returns {void}
+ * @returns {HTMLFormElement} The form, not yet in the document.
  */
-export function restoreDraft(form, task, pairs) {
+export function restoreForm(form, pairs) {
   const document = form.ownerDocument;
   const target = document.createElement('form');
   const add = (name, value) => {
@@ -290,6 +290,6 @@ export function restoreDraft(form, task, pairs) {
   });
 
   add('task', '');
-  document.body.append(target);
-  Joomla.submitform(task, target);
+
+  return target;
 }

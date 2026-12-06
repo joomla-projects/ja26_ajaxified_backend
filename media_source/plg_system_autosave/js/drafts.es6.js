@@ -305,8 +305,14 @@ export default class DraftRuntime {
     }
   }
 
-  async read(sourceId) {
-    return this.request('read', { draft_id: this.configuration.draftId, source_id: sourceId });
+  /**
+   * Read the values of a draft as it was listed. A draft that changed since is not read, with the error draft_changed.
+   *
+   * @param {string} id        The draft.
+   * @param {number} revision  The revision of the draft that was listed.
+   */
+  async read(id, revision) {
+    return this.request('read', { draft_id: this.configuration.draftId, source_id: id, client_revision: revision });
   }
 
   /**

@@ -81,6 +81,7 @@ final class DraftView
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_CHANGED',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_CHECKOUT',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_EXPIRED',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_INPUT',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_OFFLINE',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_SIZE',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_TRANSPORT',
@@ -151,6 +152,8 @@ final class DraftView
             'reloadTask' => $controller . '.reload',
             'unsaved'    => $unsaved,
             'interval'   => $interval * 1000,
+            // PHP drops the fields of a request above this limit, so a restore that submits more is refused.
+            'inputLimit' => (int) \ini_get('max_input_vars') ?: 1000,
         ];
 
         try {

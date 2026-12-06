@@ -8,7 +8,7 @@ import DraftRuntime from './drafts.es6.js';
 import {
   capture, editorContents, excludedBy, formEditors, watch,
 } from './form-state.es6.js';
-import { compareDraft, restoreDraft } from './draft-compare.es6.js';
+import { compareDraft, restoreForm } from './draft-compare.es6.js';
 import {
   errorMessage, fromTemplate, messageArea, openDrafts,
 } from './draft-dialog.es6.js';
@@ -164,8 +164,26 @@ const mountDraftForm = (form, configuration) => {
     });
   };
   /**
-   * Whether the values only add fields to the values the form opened with, which keep their values. A script can
-   * add a field after the page loaded, e.g. the ordering of a module, which is loaded from the server.
+   * The names of the fields that the user changed. A control reports a change by the user with input and change
+   * events, e.g. a checkbox or a list, and a subform with subform-row-add for the row it adds. A field can also be
+   * changed through a control of its own without a name, e.g. the search input of a fancy select, which adds a term
+   * that is typed without a change event. So the names in the control group of the field count, as Joomla renders a
+   * field. These listeners run first, before the form is checked.
+   */
+  const touched = new Set();
+  const touch = (element) => {
+    const group = element.closest?.('.control-group');
+    (group ? [element, ...group.querySelectorAll('[name]')] : [element]).forEach(({ name }) => name && touched.add(name));
+  };
+  listen(form, 'input', ({ target }) => touch(target), true);
+  listen(form, 'change', ({ target }) => touch(target), true);
+  listen(form, 'subform-row-add', ({ detail }) => {
+    detail?.row?.querySelectorAll('[name]').forEach((element) => touched.add(element.name));
+  }, true);
+  /**
+   * Whether the values only add fields that the user did not change to the values the form opened with, which keep
+   * their values. A script can add a field after the page loaded, e.g. the ordering of a module, which is loaded from
+   * the server. A field that the user adds a value to, e.g. a checkbox that is checked, is an edit.
    *
    * @param {Array<Array<string>>} values  The values of the form.
    *
@@ -174,7 +192,8 @@ const mountDraftForm = (form, configuration) => {
   const addsFields = (values) => {
     const known = new Set(initial.map(([name]) => name));
     const kept = values.filter(([name]) => known.has(name));
-    return kept.length < values.length && JSON.stringify(kept) === JSON.stringify(initial);
+    return kept.length < values.length && JSON.stringify(kept) === JSON.stringify(initial)
+      && values.every(([name]) => known.has(name) || !touched.has(name));
   };
   const check = () => {
     if (destroyed) return;
@@ -183,7 +202,7 @@ const mountDraftForm = (form, configuration) => {
     const key = JSON.stringify(values);
     if (key === last) return;
     last = key;
-    // A field that a script adds before the user changed anything belongs to the form as it opened.
+    // A field that a script adds before anything was autosaved belongs to the form as it opened.
     if (!continued && runtime.revision === 0 && addsFields(values)) {
       initial = values;
       return;
@@ -264,8 +283,10 @@ const mountDraftForm = (form, configuration) => {
     if (current?.isConnected) current.close();
   };
 
+  // A draft is compared, restored and discarded as it was listed.
+  const listed = (id) => candidates.find((candidate) => candidate.draft_id === id)?.client_revision;
   const readDraft = async (sourceId) => {
-    const result = await runtime.read(sourceId);
+    const result = await runtime.read(sourceId, listed(sourceId));
     return destroyed ? null : result;
   };
 
@@ -273,6 +294,12 @@ const mountDraftForm = (form, configuration) => {
   const restore = async (sourceId) => {
     const result = await readDraft(sourceId);
     if (!result) return;
+    // PHP drops the fields of a request above its max_input_vars, the task last, so such a restore would show
+    // nothing. It is refused, and the draft stays available.
+    const target = restoreForm(form, result.payload);
+    if (target.elements.length > configuration.inputLimit) {
+      throw Object.assign(new Error('Too many fields to restore'), { code: 'input_limit' });
+    }
     // Autosave counts changes only after the editors have started, so an untouched form is not an edited one.
     const edited = configuration.unsaved || runtime.revision > 0;
     if ((result.conflict || edited) && !(await JoomlaDialog.confirm(
@@ -281,7 +308,8 @@ const mountDraftForm = (form, configuration) => {
     ))) return;
     if (destroyed) return;
     handOver(configuration, sourceId, true, result.client_revision);
-    restoreDraft(form, configuration.reloadTask, result.payload);
+    form.ownerDocument.body.append(target);
+    Joomla.submitform(configuration.reloadTask, target);
   };
 
   const compare = async (sourceId) => {
@@ -369,7 +397,7 @@ const mountDraftForm = (form, configuration) => {
         compare,
         restore,
         // A draft is discarded as it was listed.
-        discard: (id) => runtime.discard(id, candidates.find((candidate) => candidate.draft_id === id)?.client_revision),
+        discard: (id) => runtime.discard(id, listed(id)),
         // A draft that changed since it was listed is offered as it is now.
         refresh: () => refresh(),
       },
@@ -433,8 +461,8 @@ const mountDraftForm = (form, configuration) => {
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
     }
     // Remove the handed draft only after its values are preserved in this form's draft. A restored draft is
-    // discarded as it was read, as Discard does: if its form is still open in another tab, that tab reports that its
-    // autosave has expired, but newer work that it autosaved since the read is kept and offered. The draft of the
+    // discarded as it was read, as Discard does: if its form is still open in another tab, that tab continues to
+    // autosave, and newer work that it autosaved since the read is kept and offered. The draft of the
     // previous page is closed, as a save closes it: that page is gone, but an autosave that it sent as it was left can
     // still arrive, and is refused.
     runtime.flush()

@@ -90,8 +90,7 @@ final class DraftService
     {
         $keys = match ($operation) {
             'preserve'        => ['draft_id', 'client_revision', 'payload'],
-            'read'            => ['draft_id', 'source_id'],
-            'discard'         => ['draft_id', 'source_id', 'client_revision'],
+            'read', 'discard' => ['draft_id', 'source_id', 'client_revision'],
             'detect', 'close' => ['draft_id'],
             default           => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
@@ -108,12 +107,15 @@ final class DraftService
 
         $owner = (int) $user->id;
 
-        // A form discards a draft as it read or listed it, never the newer work of a form that is still open.
-        if ($operation === 'discard') {
-            if (!\is_int($request['client_revision']) || $request['client_revision'] < 0) {
-                throw new \InvalidArgumentException('Invalid draft revision.');
-            }
+        // A form reads and discards a draft as it listed it, never the newer work of a form that is still open.
+        if (
+            \in_array($operation, ['read', 'discard'], true)
+            && (!\is_int($request['client_revision']) || $request['client_revision'] < 0)
+        ) {
+            throw new \InvalidArgumentException('Invalid draft revision.');
+        }
 
+        if ($operation === 'discard') {
             $this->store->discard($owner, $request['source_id'], $request['client_revision'], $request['draft_id']);
 
             return [];
@@ -169,9 +171,19 @@ final class DraftService
 
         if (
             $source['context'] !== $draft['context'] || $source['target_id'] !== $draft['target_id']
-            || $source['scope'] !== $draft['scope'] || $source['payload'] === null
+            || $source['scope'] !== $draft['scope']
         ) {
             throw new AutosaveException('scope_conflict', 'The draft does not belong to this form.');
+        }
+
+        // A draft without values, e.g. discarded in another tab, holds nothing to compare or restore.
+        if ($source['payload'] === null) {
+            throw new AutosaveException('draft_not_found', 'The draft was not found.');
+        }
+
+        // The values that are compared or restored are those of the draft as the form listed it.
+        if ($source['client_revision'] !== $request['client_revision']) {
+            throw new AutosaveException('draft_changed', 'The draft has changed since it was listed.');
         }
 
         // Only the owner's own draft values are returned, never values of the saved item. The revision names these

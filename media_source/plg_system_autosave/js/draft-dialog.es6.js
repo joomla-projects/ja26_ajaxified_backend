@@ -43,6 +43,7 @@ const ERRORS = {
   draft_retired: 'EXPIRED',
   draft_changed: 'CHANGED',
   payload_too_large: 'SIZE',
+  input_limit: 'INPUT',
 };
 
 /**
