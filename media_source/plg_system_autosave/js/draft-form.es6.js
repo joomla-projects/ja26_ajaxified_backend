@@ -5,7 +5,9 @@
 import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
 import DraftRuntime from './drafts.es6.js';
-import { capture, editorContents, watch } from './form-state.es6.js';
+import {
+  capture, editorContents, formEditors, watch,
+} from './form-state.es6.js';
 import { compareDraft, restoreDraft } from './draft-compare.es6.js';
 import {
   errorMessage, fromTemplate, messageArea, openDrafts,
@@ -232,15 +234,13 @@ const mountDraftForm = (form, configuration) => {
   });
 
   // The editor API announces no start of an editor, so the form looks for its started editors while it opens.
-  const formEditors = () => Object.values(editors?.instances || {})
-    .map((editor) => form.ownerDocument.getElementById(editor.getId()))
-    .filter((element) => element?.form === form && element.name);
   let editorChecks = 0;
   const awaitEditors = () => {
     if (destroyed) return;
     settleEditors();
     editorChecks += 1;
-    const waiting = !formEditors().length || formEditors().some((element) => !started.has(element.name));
+    const fields = formEditors(form, editors).map(([element]) => element);
+    const waiting = !fields.length || fields.some((element) => !started.has(element.name));
     if (waiting && editorChecks < 50) setTimeout(awaitEditors, 200);
   };
   awaitEditors();

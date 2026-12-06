@@ -72,14 +72,13 @@ describe('Test that the autosave system plugin', () => {
       rememberDraft();
       cy.wait('@detectDraft');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
-      // setValue() fires no DOM event; the editor content is read through the editor API when the form is captured.
-      // TinyMCE ignores content that is set before it has loaded the content of its field.
-      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body');
-      cy.window().then((win) => {
-        win.Joomla.editors.instances.jform_articletext.setValue('<p>Unsaved editor body</p>');
-      });
       // The meta description is on the Publishing tab, which is not shown.
       cy.get('#jform_metadesc').clear({ force: true }).type('Unsaved meta description', { force: true });
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      // Typing in the editor sends no event to the form; autosave reads the editor content through the editor API
+      // on its next timed check. TinyMCE shows the content of its field once it has loaded.
+      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Saved body')
+        .then((body) => cy.wrap(body).clear().type('Unsaved editor body'));
       cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
       cy.get('[data-draft-state="preserved"]').should('be.visible');
       cy.reload();
@@ -92,9 +91,9 @@ describe('Test that the autosave system plugin', () => {
       cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="compare"]').click();
       cy.get('joomla-dialog [data-draft-detail] table').should('contain.text', 'Unsaved meta description');
       cy.get('joomla-dialog [data-draft-detail-toolbar] [data-draft-action="restore"]').should('be.visible').click();
-      // The native reload task shows the draft; nothing is saved until Save.
+      // The reload task of the form shows the draft; nothing is saved until Save.
       cy.get('#jform_metadesc').should('have.value', 'Unsaved meta description');
-      cy.window().its('Joomla.editors.instances.jform_articletext').invoke('getValue').should('contain', 'Unsaved editor body');
+      cy.get('#jform_articletext_ifr').its('0.contentDocument.body').should('contain.text', 'Unsaved editor body');
       cy.task('queryDB', `SELECT metadesc FROM #__content WHERE id = ${article.id}`).its('0.metadesc').should('equal', '');
       rememberDraft();
       // The restored form continues the work in its own draft and removes the restored draft, then detects the drafts.
@@ -150,7 +149,7 @@ describe('Test that the autosave system plugin', () => {
     });
   });
 
-  it('keeps native saving available when autosave fails', () => {
+  it('keeps saving available when autosave fails', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     rememberDraft();
     cy.intercept('POST', '**/administrator/index.php*', (request) => {

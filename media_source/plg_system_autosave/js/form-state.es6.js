@@ -11,12 +11,29 @@
 const loaded = new WeakSet();
 
 /**
+ * Get the editors of a form with their fields, through JoomlaEditor.get() of the Joomla editor API. Any editor
+ * that registers with the API under the ID of its form field is found, whatever the type of the field.
+ *
+ * @param {HTMLFormElement} form     The edit form.
+ * @param {Object}          editors  The Joomla editor API.
+ *
+ * @returns {Array<Array>} Pairs of a field and its editor.
+ */
+export function formEditors(form, editors) {
+  return Array.from(form.elements)
+    .filter((element) => element.id && element.name)
+    .map((element) => [element, editors?.get?.(element.id) || null])
+    .filter(([, editor]) => editor);
+}
+
+/**
  * Read the content of the editors of a form that have started, by field name.
  *
- * An editor's textarea is updated only when the form is submitted, so editor content comes from the
- * Joomla editor API. An editor that runs hides its textarea with display: none, as TinyMCE and CodeMirror do.
- * An editor that has not started yet, or is toggled off and shows its textarea, is not read: its textarea holds the
- * content, also on a tab that is not shown. A toggled off TinyMCE still reports the content it had when it was hidden.
+ * An editor's field is updated only when the form is submitted, so editor content comes from the
+ * Joomla editor API. An editor that runs hides its field: TinyMCE and CodeMirror hide their textarea with
+ * display: none, and an editor may also keep its content in a hidden input. An editor that has not started yet,
+ * or is toggled off and shows its field, is not read: its field holds the content, also on a tab that is not shown.
+ * A toggled off TinyMCE still reports the content it had when it was hidden.
  * Editors register with the API before they load the content of their field, and report no content until then,
  * e.g. TinyMCE, so an editor that reports none while its field was rendered with content is still loading. The
  * rendered content is the field's default value: editors also write their own markup into the field, e.g. TinyMCE
@@ -30,17 +47,15 @@ const loaded = new WeakSet();
 export function editorContents(form, editors) {
   const contents = new Map();
 
-  Object.values(editors?.instances || {}).forEach((editor) => {
-    const element = form.ownerDocument.getElementById(editor.getId());
-
-    if (!element || element.form !== form || !element.name || element.style.display !== 'none') {
+  formEditors(form, editors).forEach(([element, editor]) => {
+    if (element.type !== 'hidden' && element.style.display !== 'none') {
       return;
     }
 
     try {
       const content = editor.getValue();
 
-      if (content !== '' || element.defaultValue.trim() === '') {
+      if (content !== '' || String(element.defaultValue ?? '').trim() === '') {
         loaded.add(editor);
       }
 
@@ -48,7 +63,7 @@ export function editorContents(form, editors) {
         contents.set(element.name, content);
       }
     } catch (error) {
-      // The editor has not started yet, so its textarea holds the content.
+      // The editor has not started yet, so its field holds the content.
     }
   });
 
