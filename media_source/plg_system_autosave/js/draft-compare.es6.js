@@ -238,7 +238,7 @@ export function compareDraft(form, current, draft) {
 }
 
 /**
- * Submit draft values to the native reload task, which shows them in the edit form without saving.
+ * Submit draft values to the reload task of the form, which shows them in the edit form without saving.
  *
  * The control fields of the edit form are kept, such as the form token and the return URL. Passwords are never
  * part of a draft, so the passwords that the form shows are kept too, e.g. a saved API key, which a save would

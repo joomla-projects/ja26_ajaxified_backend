@@ -40,15 +40,15 @@ const KEEPALIVE_BYTES = 65536;
 export default class DraftRuntime {
   /**
    * @param {Object}   options
-   * @param {Object}   options.binding   The form configuration, with the draft ID, endpoint and interval.
-   * @param {Function} options.capture   Returns the form values.
-   * @param {Function} options.baseline  Returns the values the form opened with, or null for unsaved values.
-   * @param {Function} options.onState   Receives the state and the error code.
+   * @param {Object}   options.configuration  The form configuration, with the draft ID, endpoint and interval.
+   * @param {Function} options.capture        Returns the form values.
+   * @param {Function} options.baseline       Returns the values the form opened with, or null for unsaved values.
+   * @param {Function} options.onState        Receives the state and the error code.
    */
   constructor({
-    binding, capture, baseline, onState,
+    configuration, capture, baseline, onState,
   }) {
-    this.binding = binding;
+    this.configuration = configuration;
     this.capture = capture;
     this.baseline = baseline;
     this.onState = onState;
@@ -120,7 +120,7 @@ export default class DraftRuntime {
     if (this.hidden) delay = 0;
     this.timer = setTimeout(due, delay);
     if (this.deadlineTimer === null) {
-      this.deadlineTimer = setTimeout(due, Math.max(0, this.binding.interval - (Date.now() - this.dirtySince)));
+      this.deadlineTimer = setTimeout(due, Math.max(0, this.configuration.interval - (Date.now() - this.dirtySince)));
     }
   }
 
@@ -190,7 +190,7 @@ export default class DraftRuntime {
     // Disposing the form cancels its requests, except the one that is to outlive the page.
     if (!keepalive) this.requests.add(controller);
     try {
-      const url = new URL(this.binding.endpoint, globalThis.location.href);
+      const url = new URL(this.configuration.endpoint, globalThis.location.href);
       url.searchParams.set('task', `draft.${operation}`);
       const response = await fetch(url.toString(), {
         method: 'POST',
@@ -227,7 +227,7 @@ export default class DraftRuntime {
     // A retry sends the failed values again, or the newer values when the form changed since.
     const snapshot = retry && this.failed && !this.pending
       ? this.failed
-      : { draft_id: this.binding.draftId, client_revision: this.revision, payload: this.capture() };
+      : { draft_id: this.configuration.draftId, client_revision: this.revision, payload: this.capture() };
     if (snapshot.client_revision === this.revision) {
       this.pending = false;
       this.finishedChange = false;
@@ -289,9 +289,9 @@ export default class DraftRuntime {
     try {
       // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
       const result = await this.request('detect', {
-        draft_id: this.binding.draftId,
+        draft_id: this.configuration.draftId,
         payload: this.capture(),
-        ...(this.binding.keptDraft ? { source_id: this.binding.keptDraft } : {}),
+        ...(this.configuration.keptDraft ? { source_id: this.configuration.keptDraft } : {}),
       });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {
@@ -310,7 +310,7 @@ export default class DraftRuntime {
   }
 
   async read(sourceId) {
-    return this.request('read', { draft_id: this.binding.draftId, source_id: sourceId });
+    return this.request('read', { draft_id: this.configuration.draftId, source_id: sourceId });
   }
 
   async discard(id) {

@@ -93,7 +93,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             return Status::KNOCKOUT;
         }
 
-        $this->logTask(Text::sprintf('PLG_TASK_AUTOSAVE_DRAFT_CLEANUP_RESULT', $db->getAffectedRows()));
+        $this->logTask(Text::plural('PLG_TASK_AUTOSAVE_N_DRAFTS_DELETED', $db->getAffectedRows()));
 
         return Status::OK;
     }

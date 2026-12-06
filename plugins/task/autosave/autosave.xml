@@ -2,7 +2,7 @@
 <extension type="plugin" group="task" method="upgrade">
 	<name>plg_task_autosave</name>
 	<author>Joomla! Project</author>
-	<creationDate>2026-08</creationDate>
+	<creationDate>2026-11</creationDate>
 	<copyright>(C) 2026 Open Source Matters, Inc.</copyright>
 	<license>GNU General Public License version 2 or later; see LICENSE.txt</license>
 	<authorEmail>admin@joomla.org</authorEmail>

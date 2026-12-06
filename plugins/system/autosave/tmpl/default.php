@@ -10,12 +10,12 @@
 
 \defined('_JEXEC') or die;
 
-use Joomla\CMS\Autosave\DraftView;
 use Joomla\CMS\Factory;
 use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\Toolbar\ToolbarFactoryInterface;
+use Joomla\Plugin\System\Autosave\DraftView;
 
 $alertId = DraftView::CONTROLS_ID . '-alert-message';
 
@@ -99,8 +99,8 @@ $detailToolbar->basicButton('draft-restore-shown', 'PLG_SYSTEM_AUTOSAVE_ACTION_R
     <?php /* The dialog is laid out as the Versions dialog page: a toolbar above a list with checkboxes. */ ?>
     <template data-draft-dialog-template>
         <div class="contentpane" data-draft-dialog>
-            <?php /* As on the Versions page, messages show in a system message container above the toolbar. */ ?>
-            <div id="system-message-container" aria-live="polite" data-draft-dialog-messages></div>
+            <?php /* As on the Versions page, messages show above the toolbar. The page has the system message container already. */ ?>
+            <div aria-live="polite" data-draft-dialog-messages></div>
             <div class="container-popup">
                 <div class="subhead noshadow mb-3" data-draft-list-toolbar>
                     <?php echo $listToolbar->render(); ?>

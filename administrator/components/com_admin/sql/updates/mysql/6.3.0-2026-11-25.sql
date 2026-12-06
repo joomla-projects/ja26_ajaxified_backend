@@ -26,18 +26,12 @@ CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
 SELECT 0, 'plg_system_autosave', 'plugin', 'autosave', 'system', 0, 1, 1, 0, 1, '', '{}', '', 10, 0
-WHERE NOT EXISTS (
-  SELECT 1 FROM `#__extensions` WHERE `type` = 'plugin' AND `element` = 'autosave' AND `folder` = 'system'
-);
+WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND e.`element` = 'autosave' AND e.`folder` = 'system' AND e.`client_id` = 0);
 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
 SELECT 0, 'plg_task_autosave', 'plugin', 'autosave', 'task', 0, 1, 1, 0, 1, '', '{}', '', 10, 0
-WHERE NOT EXISTS (
-  SELECT 1 FROM `#__extensions` WHERE `type` = 'plugin' AND `element` = 'autosave' AND `folder` = 'task'
-);
+WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND e.`element` = 'autosave' AND e.`folder` = 'task' AND e.`client_id` = 0);
 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
 SELECT 0, 'plg_privacy_autosave', 'plugin', 'autosave', 'privacy', 0, 1, 1, 0, 1, '', '{}', '', 7, 0
-WHERE NOT EXISTS (
-  SELECT 1 FROM `#__extensions` WHERE `type` = 'plugin' AND `element` = 'autosave' AND `folder` = 'privacy'
-);
+WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND e.`element` = 'autosave' AND e.`folder` = 'privacy' AND e.`client_id` = 0);

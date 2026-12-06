@@ -20,9 +20,13 @@ use Joomla\Plugin\Task\Autosave\Extension\Autosave;
 
 return new class () implements ServiceProviderInterface {
     /**
-     * Register the Autosave cleanup task plugin.
+     * Registers the service provider with a DI container.
      *
-     * @since  __DEPLOY_VERSION__
+     * @param   Container  $container  The DI container.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
      */
     public function register(Container $container): void
     {

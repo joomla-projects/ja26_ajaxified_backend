@@ -1,19 +1,21 @@
 <?php
 
 /**
- * Joomla! Content Management System
+ * @package     Joomla.Plugin
+ * @subpackage  System.autosave
  *
- * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
- * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ * @copyright   (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license     GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\CMS\Autosave;
+namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Form\Field\FileField;
 use Joomla\CMS\Form\Field\PasswordField;
 use Joomla\CMS\Form\Field\SubformField;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Form\FormHelper;
+use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -116,7 +118,7 @@ final class DraftPayload
      * Check the pairs sent by the browser and remove the values that are never stored.
      *
      * Only the jform values of the edit form are accepted. There can be no more pairs than PHP
-     * accepts in one submitted form, because a restore submits them to the native reload task.
+     * accepts in one submitted form, because a restore submits them to the reload task of the form.
      *
      * @param   mixed     $payload   The pairs sent by the browser.
      * @param   string[]  $excluded  The names of fields whose values are never stored, as excludedNames() returns them.

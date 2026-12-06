@@ -1,16 +1,18 @@
 <?php
 
 /**
- * Joomla! Content Management System
+ * @package     Joomla.Plugin
+ * @subpackage  System.autosave
  *
- * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
- * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ * @copyright   (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license     GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\CMS\Autosave;
+namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Application\CMSWebApplicationInterface;
+use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Filter\InputFilter;
 use Joomla\CMS\Form\Form;
@@ -19,6 +21,7 @@ use Joomla\CMS\MVC\Factory\MVCFactoryServiceInterface;
 use Joomla\CMS\MVC\Model\AdminModel;
 use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
+use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -28,9 +31,8 @@ use Joomla\CMS\User\User;
  * Describes the drafts of an item that an AdminModel saves to a table, e.g. an article.
  *
  * Access follows FormController: the form of an existing item is shown only while the controller holds its ID
- * for editing, which FormController::edit() does after allowEdit() and the checkout succeeded. Like a native save,
- * the later requests of the form do not need the ID to be held, so closing the item in another tab does not
- * stop them.
+ * for editing, which FormController::edit() does after allowEdit() and the checkout succeeded. Like a save, the
+ * later requests of the form do not need the ID to be held, so closing the item in another tab does not stop them.
  *
  * @since  __DEPLOY_VERSION__
  */
@@ -88,7 +90,7 @@ final class DraftProvider
         }
 
         if (!$component instanceof MVCFactoryServiceInterface || !\is_array($contexts[$context] ?? null)) {
-            throw new AutosaveException('unsupported_context', 'The Autosave context is not supported.');
+            throw new AutosaveException('unsupported_context', 'The context does not keep drafts.');
         }
 
         $scope = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
@@ -135,8 +137,8 @@ final class DraftProvider
     /**
      * Describe the saved item of a draft again, for a later request of its form.
      *
-     * @param   array{target_id: ?string, scope: array}  $binding  The draft of an item of this context.
-     * @param   User                                     $user     The current user, the owner of the draft.
+     * @param   array{target_id: ?string, scope: array}  $draft  The draft of an item of this context.
+     * @param   User                                     $user   The current user, the owner of the draft.
      *
      * @return  array{context: string, target: ?string, scope: array, revision: ?string}
      *
@@ -144,13 +146,13 @@ final class DraftProvider
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function read(array $binding, User $user): array
+    public function read(array $draft, User $user): array
     {
-        $target = $binding['target_id'];
+        $target = $draft['target_id'];
 
         $this->authorise($user);
 
-        return $this->descriptor($this->table(), $target, $target === null ? $binding['scope'] : [], $user);
+        return $this->descriptor($this->table(), $target, $target === null ? $draft['scope'] : [], $user);
     }
 
     /**
@@ -167,13 +169,13 @@ final class DraftProvider
         $model = $this->factory->createModel(substr($this->context, strpos($this->context, '.') + 1), 'Administrator', ['ignore_request' => true]);
 
         if (!$model instanceof AdminModel) {
-            throw new AutosaveException('unsupported_context', 'The native model is unavailable.');
+            throw new AutosaveException('unsupported_context', 'The context has no AdminModel.');
         }
 
         $table = $model->getTable();
 
         if (!$table instanceof Table) {
-            throw new AutosaveException('unsupported_context', 'The native table is unavailable.');
+            throw new AutosaveException('unsupported_context', 'The model has no table.');
         }
 
         return $table;
@@ -202,7 +204,7 @@ final class DraftProvider
 
         if ($target !== null) {
             if (!$table->load($target)) {
-                throw new AutosaveException('target_not_found', 'The native record was not found.');
+                throw new AutosaveException('target_not_found', 'The item was not found.');
             }
 
             $row = [];
@@ -221,7 +223,7 @@ final class DraftProvider
             $checkedOut = $table->getColumnAlias('checked_out');
 
             if (!empty($table->$checkedOut) && (int) $table->$checkedOut !== (int) $user->id) {
-                throw new AutosaveException('checkout_conflict', 'The native record is checked out by another user.');
+                throw new AutosaveException('checkout_conflict', 'The item is checked out by another user.');
             }
         }
 
@@ -237,7 +239,7 @@ final class DraftProvider
      * Check that the user may keep drafts, and that the item of a displayed form is held for editing, as
      * BaseController::checkEditId() checks it for the edit layout.
      *
-     * A new item has no ID to hold, so like its native form it is not checked before FormController saves it.
+     * A new item has no ID to hold, so like its edit form it is not checked before FormController saves it.
      *
      * @param   User         $user    The user.
      * @param   string|null  $target  The ID of the item whose form is displayed, or null.
@@ -251,7 +253,7 @@ final class DraftProvider
     private function authorise(User $user, ?string $target = null): void
     {
         if ((int) $user->id <= 0 || $user->guest) {
-            throw new AutosaveException('forbidden', 'Native component access is denied.');
+            throw new AutosaveException('forbidden', 'Access is denied.');
         }
 
         if ($target === null) {

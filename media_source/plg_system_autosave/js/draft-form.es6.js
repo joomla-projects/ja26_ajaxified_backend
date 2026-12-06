@@ -15,7 +15,7 @@ import {
 const HANDOVER = 'plg_system_autosave.handover';
 
 /**
- * Hand a draft to the next form: the draft restored by the native reload task, or the draft of a form
+ * Hand a draft to the next form: the draft restored by the reload task of the form, or the draft of a form
  * that is saved. When the save fails, Joomla shows the form again with its values, and that form continues the draft.
  *
  * @param {Object}  configuration  The form configuration.
@@ -161,12 +161,12 @@ const mountDraftForm = (form, configuration) => {
     disposers.push(() => target.removeEventListener(event, callback, options));
   };
 
-  // The form shows the values of a draft that the previous page handed to it: a restored draft, which the native
-  // reload task shows, or the draft of the previous page, e.g. of a save that failed. The handed draft is removed
+  // The form shows the values of a draft that the previous page handed to it: a restored draft, which the reload
+  // task of the form shows, or the draft of the previous page, e.g. of a save that failed. The handed draft is removed
   // once this form keeps the values.
   const handed = takeOver(configuration);
   const source = configuration.unsaved ? handed?.draftId ?? null : null;
-  // This form continues the work of that draft, so its values are unsaved. The native form keeps showing the
+  // This form continues the work of that draft, so its values are unsaved. The edit form keeps showing the
   // session data until it is saved or closed, also when the page is reloaded; the work done since is then in the
   // draft of the previous page, which the form offers like any other draft. Without such work, that draft has the
   // values that the form shows, so it is not offered.
@@ -176,7 +176,7 @@ const mountDraftForm = (form, configuration) => {
   let initial = read();
   let last = JSON.stringify(initial);
   const runtime = new DraftRuntime({
-    binding: { ...configuration, keptDraft: keptDraft(configuration) },
+    configuration: { ...configuration, keptDraft: keptDraft(configuration) },
     capture: read,
     baseline: () => {
       settleEditors();
@@ -245,7 +245,7 @@ const mountDraftForm = (form, configuration) => {
   };
   awaitEditors();
 
-  // Joomla.submitform produces a native submit event. The save closes this draft, which the request names.
+  // Joomla.submitform produces a submit event. The save closes this draft, which the request names.
   const removeMetadata = () => form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
   listen(form, 'submit', (event) => {
     removeMetadata();
@@ -293,7 +293,7 @@ const mountDraftForm = (form, configuration) => {
   const restore = async (sourceId) => {
     const result = await readDraft(sourceId);
     if (!result) return;
-    // The writer counts changes after editors have started, so an untouched form is not an edited one.
+    // Autosave counts changes only after the editors have started, so an untouched form is not an edited one.
     const edited = configuration.unsaved || runtime.revision > 0;
     if ((result.conflict || edited) && !(await JoomlaDialog.confirm(
       Joomla.Text._(result.conflict ? 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT' : 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM'),
@@ -481,14 +481,15 @@ const mountDraftForm = (form, configuration) => {
     const autosaving = runtime.pending || runtime.inFlight;
     // The page will not show that its last values are autosaved, so this browser tab keeps the draft now.
     if (autosaving && configuration.creating && !kept) keep(configuration);
-    // The native reload task shows this form again with its values, e.g. after the field type or the category
+    // The reload task of the form shows this form again with its values, e.g. after the field type or the category
     // changed, as a failed save does. That form continues the draft of this page.
     if ((autosaving || runtime.lastPreserved) && form.elements.namedItem('task')?.value === configuration.reloadTask) {
       handOver(configuration, configuration.draftId, false);
     }
     runtime.leave();
     if (event.persisted) {
-      // A cached document has an old writer and possibly expired access. Obtain a fresh native form.
+      // A page restored from the browser cache has stopped autosaving, and its access may have expired. Load the
+      // form again.
       globalThis.window.addEventListener('pageshow', (restoredPage) => {
         if (restoredPage.persisted) globalThis.window.location.reload();
       }, { once: true });

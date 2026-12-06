@@ -14,7 +14,9 @@ const loaded = new WeakSet();
  * Read the content of the editors of a form that have started, by field name.
  *
  * An editor's textarea is updated only when the form is submitted, so editor content comes from the
- * Joomla editor API. An editor that has not started yet, or is toggled off and shows its textarea, is not read.
+ * Joomla editor API. An editor that runs hides its textarea with display: none, as TinyMCE and CodeMirror do.
+ * An editor that has not started yet, or is toggled off and shows its textarea, is not read: its textarea holds the
+ * content, also on a tab that is not shown. A toggled off TinyMCE still reports the content it had when it was hidden.
  * Editors register with the API before they load the content of their field, and report no content until then,
  * e.g. TinyMCE, so an editor that reports none while its field was rendered with content is still loading. The
  * rendered content is the field's default value: editors also write their own markup into the field, e.g. TinyMCE
@@ -31,7 +33,7 @@ export function editorContents(form, editors) {
   Object.values(editors?.instances || {}).forEach((editor) => {
     const element = form.ownerDocument.getElementById(editor.getId());
 
-    if (!element || element.form !== form || !element.name || element.offsetParent !== null) {
+    if (!element || element.form !== form || !element.name || element.style.display !== 'none') {
       return;
     }
 

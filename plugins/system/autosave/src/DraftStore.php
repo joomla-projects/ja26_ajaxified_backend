@@ -1,19 +1,21 @@
 <?php
 
 /**
- * Joomla! Content Management System
+ * @package     Joomla.Plugin
+ * @subpackage  System.autosave
  *
- * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
- * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ * @copyright   (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license     GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\CMS\Autosave;
+namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Date\Date;
 use Joomla\Database\DatabaseInterface;
 use Joomla\Database\Exception\ExecutionFailureException;
 use Joomla\Database\ParameterType;
 use Joomla\Database\QueryInterface;
+use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -96,7 +98,7 @@ final class DraftStore
      * @param   array    $descriptor  The description of the saved item.
      * @param   Date     $now         The current time.
      *
-     * @return  array  The draft binding, with a new draft ID.
+     * @return  array  The draft, with a new draft ID.
      *
      * @throws  AutosaveException  When there is no owner.
      *
@@ -154,18 +156,18 @@ final class DraftStore
      * A draft with the values that the form shows holds nothing to restore, e.g. the draft of a page that was
      * reloaded, so it is not listed. It is kept: the form may not autosave these values, as it opened with them.
      *
-     * @param   array   $binding  The draft of the form that is open.
-     * @param   Date    $now      The current time.
-     * @param   ?array  $shown    The values that the form shows, normalized, if known.
+     * @param   array   $draft  The draft of the form that is open.
+     * @param   Date    $now    The current time.
+     * @param   ?array  $shown  The values that the form shows, normalized, if known.
      *
      * @return  array  The draft headers.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function find(array $binding, Date $now, ?array $shown = null): array
+    public function find(array $draft, Date $now, ?array $shown = null): array
     {
         $instant = $now->toSql();
-        $query   = $this->sameItem($binding)
+        $query   = $this->sameItem($draft)
             ->select($this->db->quoteName(['draft_id', 'baseline_revision', 'modified', 'expires']))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('expires') . ' > :now')
@@ -174,7 +176,7 @@ final class DraftStore
             ->where($this->db->quoteName('draft_id') . ' <> :draft')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':now', $instant)
-            ->bind(':draft', $binding['draft_id']);
+            ->bind(':draft', $draft['draft_id']);
 
         if ($shown !== null) {
             $digest = hash('sha256', self::encode($shown));
@@ -192,7 +194,7 @@ final class DraftStore
      * offered no more, and an earlier revision that arrives later, e.g. a request of a page that was left, is refused
      * by its revision. A deleted draft would be stored again by it.
      *
-     * @param   array    $binding   The draft, as prepare() or read() returns it.
+     * @param   array    $draft     The draft, as prepare() or read() returns it.
      * @param   integer  $revision  The revision that the browser numbered these values with.
      * @param   ?array   $payload   The form values, or null when the user has undone all edits.
      * @param   Date     $now       The current time.
@@ -203,7 +205,7 @@ final class DraftStore
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function preserve(array $binding, int $revision, ?array $payload, Date $now): array
+    public function preserve(array $draft, int $revision, ?array $payload, Date $now): array
     {
         $encoded = $payload === null ? null : self::encode($payload);
 
@@ -211,7 +213,7 @@ final class DraftStore
             throw new AutosaveException('payload_too_large', 'The draft is too large. Ordinary saving remains available.');
         }
 
-        $deadline = $this->deadline(new Date($binding['created'], 'UTC'), self::ABSOLUTE_TTL);
+        $deadline = $this->deadline(new Date($draft['created'], 'UTC'), self::ABSOLUTE_TTL);
 
         if ($deadline <= $now->toSql()) {
             throw new AutosaveException('draft_expired', 'The draft has expired.');
@@ -228,7 +230,7 @@ final class DraftStore
         // A second attempt follows only when another request of the same form stored the draft meanwhile.
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $instant = $now->toSql();
-            $query   = $this->update($binding, $values)
+            $query   = $this->update($draft, $values)
                 ->where($this->db->quoteName('saved') . ' = 0')
                 ->where($this->db->quoteName('client_revision') . ' < :revision')
                 ->where($this->db->quoteName('expires') . ' > :now')
@@ -236,14 +238,14 @@ final class DraftStore
                 ->bind(':now', $instant);
 
             if ($this->db->setQuery($query)->execute() && $this->db->getAffectedRows() === 1) {
-                return ['payload' => $payload, 'saved' => 0] + $values + $binding;
+                return ['payload' => $payload, 'saved' => 0] + $values + $draft;
             }
 
-            $row = $this->load((int) $binding['owner_id'], $binding['draft_id']);
+            $row = $this->load((int) $draft['owner_id'], $draft['draft_id']);
 
             if ($row === null) {
-                if ($this->insert($binding, $values)) {
-                    return ['payload' => $payload, 'saved' => 0] + $values + $binding;
+                if ($this->insert($draft, $values)) {
+                    return ['payload' => $payload, 'saved' => 0] + $values + $draft;
                 }
 
                 continue;
@@ -273,14 +275,14 @@ final class DraftStore
      * Close the draft of a form that was saved or that another form continues, so that no late autosave of that
      * form stores it again.
      *
-     * @param   array  $binding  The draft, as prepare() or read() returns it.
-     * @param   Date   $now      The current time.
+     * @param   array  $draft  The draft, as prepare() or read() returns it.
+     * @param   Date   $now    The current time.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function close(array $binding, Date $now): void
+    public function close(array $draft, Date $now): void
     {
         $values = [
             'saved'          => 1,
@@ -291,11 +293,11 @@ final class DraftStore
         ];
 
         for ($attempt = 0; $attempt < 2; $attempt++) {
-            $this->db->setQuery($this->update($binding, $values))->execute();
+            $this->db->setQuery($this->update($draft, $values))->execute();
 
-            $row = $this->load((int) $binding['owner_id'], $binding['draft_id']);
+            $row = $this->load((int) $draft['owner_id'], $draft['draft_id']);
 
-            if ($row === null ? $this->insert($binding, $values) : (bool) $row['saved']) {
+            if ($row === null ? $this->insert($draft, $values) : (bool) $row['saved']) {
                 return;
             }
         }
@@ -452,26 +454,26 @@ final class DraftStore
     /**
      * Insert a draft that is not stored yet.
      *
-     * @param   array  $binding  The draft, as prepare() returns it.
-     * @param   array  $values   The columns to write.
+     * @param   array  $draft   The draft, as prepare() returns it.
+     * @param   array  $values  The columns to write.
      *
      * @return  boolean  False when another request of the same form stored the draft first.
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function insert(array $binding, array $values): bool
+    private function insert(array $draft, array $values): bool
     {
         $row = (object) ($values + [
-            'draft_id'          => $binding['draft_id'],
-            'owner_id'          => (int) $binding['owner_id'],
-            'context'           => $binding['context'],
-            'target_id'         => $binding['target_id'],
-            'scope'             => json_encode($binding['scope'], JSON_THROW_ON_ERROR),
-            'excluded_fields'   => json_encode($binding['excluded_fields'], JSON_THROW_ON_ERROR),
-            'baseline_revision' => $binding['baseline_revision'],
+            'draft_id'          => $draft['draft_id'],
+            'owner_id'          => (int) $draft['owner_id'],
+            'context'           => $draft['context'],
+            'target_id'         => $draft['target_id'],
+            'scope'             => json_encode($draft['scope'], JSON_THROW_ON_ERROR),
+            'excluded_fields'   => json_encode($draft['excluded_fields'], JSON_THROW_ON_ERROR),
+            'baseline_revision' => $draft['baseline_revision'],
             'client_revision'   => 0,
             'saved'             => 0,
-            'created'           => $binding['created'],
+            'created'           => $draft['created'],
         ]);
 
         try {
@@ -491,22 +493,22 @@ final class DraftStore
     /**
      * Start an update of the given columns of a draft of its owner.
      *
-     * @param   array  $binding  The draft.
-     * @param   array  $values   The columns to write.
+     * @param   array  $draft   The draft.
+     * @param   array  $values  The columns to write.
      *
      * @return  QueryInterface
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function update(array $binding, array $values): QueryInterface
+    private function update(array $draft, array $values): QueryInterface
     {
-        $owner = (int) $binding['owner_id'];
+        $owner = (int) $draft['owner_id'];
         $query = $this->db->createQuery()
             ->update($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('draft_id') . ' = :draft')
             ->bind(':owner', $owner, ParameterType::INTEGER)
-            ->bind(':draft', $binding['draft_id']);
+            ->bind(':draft', $draft['draft_id']);
 
         foreach ($values as $column => $value) {
             $query->set($this->db->quoteName($column) . ' = :set_' . $column)
@@ -519,29 +521,29 @@ final class DraftStore
     /**
      * Start a query of the owner's drafts of the same item as a draft.
      *
-     * @param   array  $binding  The draft.
+     * @param   array  $draft  The draft.
      *
      * @return  QueryInterface
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function sameItem(array $binding): QueryInterface
+    private function sameItem(array $draft): QueryInterface
     {
-        $owner = (int) $binding['owner_id'];
-        $scope = json_encode($binding['scope'], JSON_THROW_ON_ERROR);
+        $owner = (int) $draft['owner_id'];
+        $scope = json_encode($draft['scope'], JSON_THROW_ON_ERROR);
         $query = $this->db->createQuery()
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('context') . ' = :context')
             ->where($this->db->quoteName('scope') . ' = :scope')
             ->bind(':owner', $owner, ParameterType::INTEGER)
-            ->bind(':context', $binding['context'])
+            ->bind(':context', $draft['context'])
             ->bind(':scope', $scope);
 
-        if ($binding['target_id'] === null) {
+        if ($draft['target_id'] === null) {
             return $query->where($this->db->quoteName('target_id') . ' IS NULL');
         }
 
-        return $query->where($this->db->quoteName('target_id') . ' = :target')->bind(':target', $binding['target_id']);
+        return $query->where($this->db->quoteName('target_id') . ' = :target')->bind(':target', $draft['target_id']);
     }
 
     /**

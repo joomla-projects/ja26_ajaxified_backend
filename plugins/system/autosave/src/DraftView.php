@@ -1,13 +1,14 @@
 <?php
 
 /**
- * Joomla! Content Management System
+ * @package     Joomla.Plugin
+ * @subpackage  System.autosave
  *
- * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
- * @license    GNU General Public License version 2 or later; see LICENSE.txt
+ * @copyright   (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
+ * @license     GNU General Public License version 2 or later; see LICENSE.txt
  */
 
-namespace Joomla\CMS\Autosave;
+namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Application\CMSWebApplicationInterface;
@@ -17,6 +18,7 @@ use Joomla\CMS\Form\Form;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Router\Route;
 use Joomla\CMS\User\User;
+use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -30,7 +32,7 @@ use Joomla\CMS\User\User;
 final class DraftView
 {
     /**
-     * The name of the native edit form. Every core edit layout names its form adminForm.
+     * The name of the edit form. Every core edit layout names its form adminForm.
      *
      * @var    string
      * @since  __DEPLOY_VERSION__
@@ -102,9 +104,9 @@ final class DraftView
     /**
      * Prepare draft controls without changing the form values.
      *
-     * @param   CMSApplicationInterface  $application  The native administrator application.
-     * @param   HtmlDocument             $document     The native edit document.
-     * @param   User                     $user         The authenticated native editor.
+     * @param   CMSApplicationInterface  $application  The administrator application.
+     * @param   HtmlDocument             $document     The document of the edit page.
+     * @param   User                     $user         The current user.
      * @param   string                   $context      The context of the form, e.g. com_content.article.
      * @param   Form                     $form         The prepared edit form.
      * @param   object                   $item         The form data, holding the ID of a saved item.
@@ -123,7 +125,6 @@ final class DraftView
         object $item,
         int $interval = 30
     ): void {
-        $application->getLanguage()->load('plg_system_autosave', JPATH_ADMINISTRATOR);
         $assets = $document->getWebAssetManager();
         $assets->getRegistry()->addExtensionRegistryFile('plg_system_autosave');
         $assets->useScript('plg_system_autosave.draft-form');
@@ -154,12 +155,12 @@ final class DraftView
         try {
             $descriptor = DraftProvider::resolve($application, $context)->describe($form, $item, $user);
 
-            // The whole form is stored; the binding keeps only the names of fields never stored.
+            // The whole form is stored; the draft keeps only the names of the fields that are never stored.
             $descriptor['excluded_fields'] = DraftPayload::excludedNames($form);
-            $binding                       = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
+            $draft                         = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
             $configuration                 = [
                 'available' => true,
-                'draftId'   => $binding['draft_id'],
+                'draftId'   => $draft['draft_id'],
                 'context'   => $descriptor['context'],
                 'creating'  => $descriptor['target'] === null,
                 'endpoint'  => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),

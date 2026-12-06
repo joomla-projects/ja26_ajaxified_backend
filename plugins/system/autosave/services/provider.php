@@ -32,13 +32,13 @@ return new class () implements ServiceProviderInterface {
     {
         $container->set(
             PluginInterface::class,
-            static function (Container $container) {
+            $container->lazy(Autosave::class, function (Container $container) {
                 $plugin = new Autosave((array) PluginHelper::getPlugin('system', 'autosave'));
                 $plugin->setApplication(Factory::getApplication());
                 $plugin->setDatabase($container->get(DatabaseInterface::class));
 
                 return $plugin;
-            }
+            })
         );
     }
 };

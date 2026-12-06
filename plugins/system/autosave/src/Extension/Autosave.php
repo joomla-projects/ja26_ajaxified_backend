@@ -10,11 +10,7 @@
 
 namespace Joomla\Plugin\System\Autosave\Extension;
 
-use Joomla\CMS\Autosave\AutosaveException;
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
-use Joomla\CMS\Autosave\DraftService;
-use Joomla\CMS\Autosave\DraftStore;
-use Joomla\CMS\Autosave\DraftView;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Event\Application\AfterDispatchEvent;
@@ -31,8 +27,11 @@ use Joomla\CMS\Table\Table;
 use Joomla\CMS\Toolbar\ToolbarButton;
 use Joomla\Database\DatabaseAwareTrait;
 use Joomla\Event\SubscriberInterface;
+use Joomla\Plugin\System\Autosave\DraftService;
+use Joomla\Plugin\System\Autosave\DraftStore;
+use Joomla\Plugin\System\Autosave\DraftView;
+use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 use Joomla\Plugin\System\Autosave\Response\JsonResponse;
-use Joomla\Registry\Registry;
 use Joomla\Utilities\ArrayHelper;
 
 // phpcs:disable PSR1.Files.SideEffects
@@ -154,8 +153,10 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         $contexts = $component instanceof AutosaveServiceInterface ? $component->getAutosaveContexts() : [];
         $form     = $event->getForm();
 
-        // The model names the form after its context, e.g. com_fields.field.com_content.article.
-        if (!\is_array($contexts[$context] ?? null) || !str_starts_with($form->getName(), $context)) {
+        // The model names the form after its context, e.g. com_content.article, or com_fields.field.com_content.article.
+        $name = $form->getName();
+
+        if (!\is_array($contexts[$context] ?? null) || ($name !== $context && !str_starts_with($name, $context . '.'))) {
             return;
         }
 
@@ -187,6 +188,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         }
 
         try {
+            $this->loadLanguage();
+
             $data = \is_object($data) ? $data : (object) (array) $data;
             (new DraftView($this->drafts()))
                 ->configure($app, $document, $app->getIdentity(), $context, $form, $data, (int) $this->params->get('interval', 30));
@@ -327,11 +330,10 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             // The request only reads the session: the user state keeps the drafts of the forms that are shown. It
             // releases the session without writing it, as com_installer does for its update check, so it cannot
             // write an older session over the request of a page that is saved or left meanwhile.
-            $userState = $app->getSession()->get('registry');
-            $userState = $userState instanceof Registry ? clone $userState : new Registry();
+            $pending = $app->getUserState(DraftService::PENDING);
             $app->getSession()->abort();
 
-            $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'), $userState);
+            $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'), $pending);
             $event->updateEventResult(new JsonResponse($this->formatResult($result), null, false, true));
         } catch (\InvalidArgumentException | \JsonException) {
             $this->failure($event, 'invalid_request', 'The Autosave request is invalid.', 400);
@@ -345,7 +347,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Close the draft of the form that the native model saved. A failure never changes the native save.
+     * Close the draft of the form that the model saved. A failure never changes the save.
      *
      * The user's other drafts of the item stay, e.g. of another tab: they are offered as made before the last save.
      *
@@ -399,8 +401,6 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             }
 
             $this->drafts()->reconcileSave($context, $edited ? (string) $edited : null, new Date('now', 'UTC'));
-        } catch (AutosaveException) {
-            // A context without drafts has nothing to close.
         } catch (\Throwable $exception) {
             $app->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
         }
