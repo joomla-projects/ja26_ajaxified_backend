@@ -10,6 +10,7 @@
 
 namespace Joomla\Plugin\System\Autosave;
 
+use Joomla\CMS\Form\Field\EditorField;
 use Joomla\CMS\Form\Field\FileField;
 use Joomla\CMS\Form\Field\PasswordField;
 use Joomla\CMS\Form\Field\SubformField;
@@ -48,25 +49,46 @@ final class DraftPayload
      */
     public static function excludedNames(Form $form): array
     {
-        return array_values(array_unique(self::sensitiveNames($form, $form->getFormControl(), [])));
+        $sensitive = static fn (string $class): bool => is_a($class, PasswordField::class, true) || is_a($class, FileField::class, true);
+
+        return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $sensitive, true)));
     }
 
     /**
-     * Get the names of the password and file fields of a form or a subform.
+     * Get the names of the editor fields of a form, also in subforms. In a name, [] stands for any row of a repeatable
+     * subform.
      *
-     * A subform is read as SubformField::filter() reads it, through SubformField::loadSubForm(), so inline and
-     * external (formsource) subforms are both read. A subform that cannot be read, or that contains itself, is
-     * excluded as a whole.
-     *
-     * @param   Form      $form     The form or subform.
-     * @param   string    $control  The name that the names of its fields start with.
-     * @param   string[]  $sources  The sources of the subforms that contain this form.
+     * @param   Form  $form  The prepared edit form.
      *
      * @return  string[]
      *
      * @since   __DEPLOY_VERSION__
      */
-    private static function sensitiveNames(Form $form, string $control, array $sources): array
+    public static function editorNames(Form $form): array
+    {
+        $editor = static fn (string $class): bool => is_a($class, EditorField::class, true);
+
+        return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $editor, false)));
+    }
+
+    /**
+     * Get the names of the fields of a form or a subform whose class matches.
+     *
+     * A subform is read as SubformField::filter() reads it, through SubformField::loadSubForm(), so inline and
+     * external (formsource) subforms are both read. A subform that cannot be read, or that contains itself, is
+     * named as a whole when it may hold such fields.
+     *
+     * @param   Form      $form     The form or subform.
+     * @param   string    $control  The name that the names of its fields start with.
+     * @param   string[]  $sources  The sources of the subforms that contain this form.
+     * @param   callable  $matches  Whether a field class is wanted.
+     * @param   boolean   $whole    Whether a subform that cannot be read is named as a whole.
+     *
+     * @return  string[]
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private static function fieldNames(Form $form, string $control, array $sources, callable $matches, bool $whole): array
     {
         $names = [];
 
@@ -76,7 +98,7 @@ final class DraftPayload
             $class   = FormHelper::loadFieldClass((string) $element['type'] ?: 'text');
             $subform = $class && is_a($class, SubformField::class, true);
 
-            if (!$subform && (!$class || (!is_a($class, PasswordField::class, true) && !is_a($class, FileField::class, true)))) {
+            if (!$subform && (!$class || !$matches($class))) {
                 continue;
             }
 
@@ -103,9 +125,15 @@ final class DraftPayload
                 }
 
                 // The rows of a repeatable subform are named after the field and a number, e.g. accounts0.
-                $children = self::sensitiveNames($field->loadSubForm(), $field->multiple ? $name . '[]' : $name, [...$sources, $field->formsource]);
+                $children = self::fieldNames(
+                    $field->loadSubForm(),
+                    $field->multiple ? $name . '[]' : $name,
+                    [...$sources, $field->formsource],
+                    $matches,
+                    $whole
+                );
             } catch (\RuntimeException | \InvalidArgumentException) {
-                $children = [$name];
+                $children = $whole ? [$name] : [];
             }
 
             array_push($names, ...$children);

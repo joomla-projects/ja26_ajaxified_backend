@@ -169,6 +169,7 @@ final class DraftView
                 'draftId'   => $draft['draft_id'],
                 'context'   => $descriptor['context'],
                 'excluded'  => $descriptor['excluded_fields'],
+                'editors'   => DraftPayload::editorNames($form),
                 'endpoint'  => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
             ] + $configuration;
         } catch (AutosaveException $exception) {

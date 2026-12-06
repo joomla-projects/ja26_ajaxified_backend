@@ -232,6 +232,20 @@ const mountDraftForm = (form, configuration) => {
     }
   });
 
+  /**
+   * Whether the form shows the content of its editor fields, which the server names. An editor that has started
+   * shows its own content, e.g. TinyMCE, whose field holds the content with the indentation of its layout until then.
+   * An editor that shows its field, e.g. the editor None or an editor that is toggled off, has no other content.
+   */
+  const isEditorField = excludedBy(configuration.editors || []);
+  const editorsShown = () => Array.from(form.elements)
+    .filter((element) => element.name && isEditorField(element.name))
+    .every((element) => started.has(element.name)
+      || (editors?.get?.(element.id) && element.type !== 'hidden' && element.style.display !== 'none'));
+  let showEditors;
+  // Detection sends the values that the form shows, so it waits for the editors, as long as they take to start.
+  const editorsReady = new Promise((resolve) => { showEditors = resolve; });
+
   // The editor API announces no start of an editor, so the form looks for its started editors while it opens.
   let editorChecks = 0;
   const awaitEditors = () => {
@@ -240,7 +254,9 @@ const mountDraftForm = (form, configuration) => {
     editorChecks += 1;
     const fields = formEditors(form, editors).map(([element]) => element);
     const waiting = !fields.length || fields.some((element) => !started.has(element.name));
-    if (waiting && editorChecks < 50) setTimeout(awaitEditors, 200);
+    const shown = editorsShown();
+    if (shown || editorChecks >= 50) showEditors();
+    if ((waiting || !shown) && editorChecks < 50) setTimeout(awaitEditors, 200);
   };
   awaitEditors();
 
@@ -283,16 +299,15 @@ const mountDraftForm = (form, configuration) => {
     if (current?.isConnected) current.close();
   };
 
-  // A draft is compared, restored and discarded as it was listed.
-  const listed = (id) => candidates.find((candidate) => candidate.draft_id === id)?.client_revision;
-  const readDraft = async (sourceId) => {
-    const result = await runtime.read(sourceId, listed(sourceId));
+  // A draft is compared and restored as it was listed, by its revision: a draft that changed since is not read.
+  const readDraft = async (sourceId, revision) => {
+    const result = await runtime.read(sourceId, revision);
     return destroyed ? null : result;
   };
 
   // Restoring asks first only when it replaces edits in this form or newer saved values of the item.
-  const restore = async (sourceId) => {
-    const result = await readDraft(sourceId);
+  const restore = async (sourceId, revision) => {
+    const result = await readDraft(sourceId, revision);
     if (!result) return;
     // PHP drops the fields of a request above its max_input_vars, the task last, so such a restore would show
     // nothing. It is refused, and the draft stays available.
@@ -312,8 +327,8 @@ const mountDraftForm = (form, configuration) => {
     Joomla.submitform(configuration.reloadTask, target);
   };
 
-  const compare = async (sourceId) => {
-    const result = await readDraft(sourceId);
+  const compare = async (sourceId, revision) => {
+    const result = await readDraft(sourceId, revision);
     return result ? compareDraft(form, read(), result.payload) : null;
   };
 
@@ -365,6 +380,8 @@ const mountDraftForm = (form, configuration) => {
   let detection = null;
   const refresh = () => {
     detection ??= (async () => {
+      await editorsReady;
+      if (destroyed) return;
       let result;
       try {
         result = await runtime.candidates();
@@ -384,6 +401,9 @@ const mountDraftForm = (form, configuration) => {
 
   alertActions.review = () => {
     if (dialog || !candidates.length) return;
+    // The dialog shows the drafts as they are listed now, also when a later detection lists them again. Its actions
+    // compare, restore and discard each draft as the dialog shows it.
+    const shown = new Map(candidates.map((candidate) => [candidate.draft_id, candidate.client_revision]));
     dialog = openDrafts({
       ui,
       entries: candidates.map((candidate) => ({
@@ -394,10 +414,9 @@ const mountDraftForm = (form, configuration) => {
         expiresLabel: candidate.expires_label,
       })),
       actions: {
-        compare,
-        restore,
-        // A draft is discarded as it was listed.
-        discard: (id) => runtime.discard(id, listed(id)),
+        compare: (id) => compare(id, shown.get(id)),
+        restore: (id) => restore(id, shown.get(id)),
+        discard: (id) => runtime.discard(id, shown.get(id)),
         // A draft that changed since it was listed is offered as it is now.
         refresh: () => refresh(),
       },

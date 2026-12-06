@@ -438,9 +438,8 @@ final class DraftStore
     /**
      * Get the digest that identifies the same values in other drafts and in the form that is shown.
      *
-     * The whitespace around a value does not count: an edit layout indents the content of an editor's textarea, e.g.
-     * the layout joomla.tinymce.textarea, which the form sends until its editor has started and then reports without
-     * that whitespace. So the values that a page shows before and after its editors started are the same.
+     * The values are compared exactly, as drafts with the same digest are listed once and discarded together. The form
+     * reads the content of its editors once they have started, so it sends the values that it shows.
      *
      * @param   array  $payload  The normalized form values.
      *
@@ -450,7 +449,7 @@ final class DraftStore
      */
     private static function digest(array $payload): string
     {
-        return hash('sha256', self::encode(array_map(static fn (array $pair): array => [$pair[0], trim($pair[1])], $payload)));
+        return hash('sha256', self::encode($payload));
     }
 
     /**

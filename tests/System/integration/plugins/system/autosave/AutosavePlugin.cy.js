@@ -109,10 +109,41 @@ describe('Test that the autosave system plugin', () => {
       // that only showed the form has a draft without values.
       cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0 AND payload IS NOT NULL`))
         .then((rows) => expect(Number(rows[0].total)).to.equal(0));
+      // A late autosave of the saved form, e.g. sent as its page was left, cannot store the closed draft again.
+      cy.window().then((win) => win.fetch('index.php?option=com_ajax&plugin=autosave&group=system&format=json&task=draft.preserve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': win.Joomla.getOptions('csrf.token') },
+        body: JSON.stringify({ draft_id: draftIds[2], client_revision: 99, payload: [['jform[metadesc]', 'Late autosave']] }),
+      }).then((response) => response.json())).its('success').should('equal', false);
+      cy.then(() => cy.task('queryDB', `SELECT saved, payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[2]}'`))
+        .then((rows) => expect(rows.map((row) => [Number(row.saved), row.payload])).to.deep.equal([[1, null]]));
       cy.visit(edit);
       rememberDraft();
       cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 0);
       cy.get('[data-draft-alert]').should('not.exist');
+    });
+  });
+
+  it('keeps the draft when the save fails after the article was stored', () => {
+    cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
+      cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      cy.get('#jform_metadesc').clear({ force: true }).type('Saved before a failed save', { force: true });
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      // ArticleModel changes the featured state after it stored the article, so the save fails after the article was
+      // stored when the featured table cannot be read. Joomla then shows an error page instead of the form.
+      restoreQueries.push('ALTER TABLE #__content_frontpage_autosave RENAME TO #__content_frontpage');
+      cy.task('queryDB', 'ALTER TABLE #__content_frontpage RENAME TO #__content_frontpage_autosave');
+      cy.intercept('POST', '**/administrator/index.php?option=com_content&layout=edit*').as('failedSave');
+      cy.clickToolbarButton('Save');
+      cy.wait('@failedSave').its('response.statusCode').should('equal', 500);
+      // The model stored the article before the save failed, and the draft still has the values of the form.
+      cy.task('queryDB', `SELECT metadesc FROM #__content WHERE id = ${article.id}`).its('0.metadesc').should('equal', 'Saved before a failed save');
+      cy.task('queryDB', `SELECT saved, payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`).then((rows) => {
+        expect(Number(rows[0].saved)).to.equal(0);
+        expect(rows[0].payload).to.contain('Saved before a failed save');
+      });
     });
   });
 
@@ -171,6 +202,21 @@ describe('Test that the autosave system plugin', () => {
       cy.visit(edit);
       rememberDraft();
       cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      // A draft whose values differ only in whitespace holds other values, so it is offered on its own.
+      cy.get('#jform_metadesc').clear({ force: true }).type('Same meta description ', { force: true });
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 2);
+      // Discarding the drafts with the same values keeps it.
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+      cy.get('joomla-dialog [data-draft-select]').uncheck({ force: true });
+      cy.then(() => cy.get(`joomla-dialog [data-draft-select]:not([value="${draftIds[2]}"])`).check({ force: true }));
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="discard"]').click();
+      cy.clickDialogConfirm(true);
+      cy.wait('@discardDraft').its('response.body.success').should('equal', true);
+      cy.then(() => cy.task('queryDB', `SELECT draft_id FROM #__autosave_drafts WHERE draft_id IN ('${draftIds[0]}', '${draftIds[1]}', '${draftIds[2]}') AND payload IS NOT NULL`))
+        .then((rows) => expect(rows.map((row) => row.draft_id)).to.deep.equal([draftIds[2]]));
     });
   });
 

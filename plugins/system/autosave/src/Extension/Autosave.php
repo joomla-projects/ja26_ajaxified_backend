@@ -10,6 +10,8 @@
 
 namespace Joomla\Plugin\System\Autosave\Extension;
 
+use Joomla\Application\ApplicationEvents;
+use Joomla\Application\Event\ApplicationEvent;
 use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
@@ -100,6 +102,14 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     private ?array $edit = null;
 
     /**
+     * The submitted form whose item the model saved in this request, closed once the save succeeded.
+     *
+     * @var    array{context: string, target: string|null, state: string}|null
+     * @since  __DEPLOY_VERSION__
+     */
+    private ?array $saved = null;
+
+    /**
      * Returns an array of events this subscriber will listen to.
      *
      * @return  array
@@ -116,6 +126,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             'onExtensionAfterSave' => 'onExtensionAfterSave',
             'onUserAfterSaveGroup' => 'onUserAfterSaveGroup',
             'onUserAfterDelete'    => 'onUserAfterDelete',
+            // A controller ends a save with a redirect, which responds with this application event of the framework.
+            ApplicationEvents::BEFORE_RESPOND => 'onApplicationBeforeRespond',
         ];
     }
 
@@ -228,7 +240,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Close the submitted draft of a content item after it is saved.
+     * Remember the submitted draft of a content item that the model saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -242,7 +254,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Close the submitted draft of an extension item, e.g. a module, after it is saved.
+     * Remember the submitted draft of an extension item, e.g. a module, that the model saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -256,7 +268,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Close the submitted draft of a user group after it is saved.
+     * Remember the submitted draft of a user group that the model saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -267,6 +279,37 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     public function onUserAfterSaveGroup(AfterSaveEvent $event): void
     {
         $this->reconcileSave($event);
+    }
+
+    /**
+     * Close the draft of the submitted form once the save of its item succeeded, before the redirect is sent.
+     *
+     * The model saves the item before the save completes, e.g. ArticleModel still changes the featured state, and the
+     * save can still fail. FormController then keeps the submitted values in the session and redirects to the form,
+     * and the draft keeps its values. After a save that succeeded, FormController removes them from the session. A
+     * save that ends with an error, e.g. an exception, responds with an error page instead of a redirect, so its draft
+     * also keeps its values.
+     *
+     * @param   ApplicationEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onApplicationBeforeRespond(ApplicationEvent $event): void
+    {
+        $saved       = $this->saved;
+        $this->saved = null;
+
+        if ($saved === null || !empty($this->getApplication()->getUserState($saved['state']))) {
+            return;
+        }
+
+        try {
+            $this->drafts()->reconcileSave($saved['context'], $saved['target'], new Date('now', 'UTC'));
+        } catch (\Throwable $exception) {
+            $this->getApplication()->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
+        }
     }
 
     /**
@@ -347,7 +390,8 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Close the draft of the form that the model saved. A failure never changes the save.
+     * Remember the draft of the form that the model saved, which is closed once the save succeeded. A failure never
+     * changes the save.
      *
      * The user's other drafts of the item stay, e.g. of another tab: they are offered as made before the last save.
      *
@@ -400,7 +444,12 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
                 return;
             }
 
-            $this->drafts()->reconcileSave($context, $edited ? (string) $edited : null, new Date('now', 'UTC'));
+            // FormController keeps the values of a form whose save failed in the session, e.g. com_content.edit.article.data.
+            $this->saved = [
+                'context' => $context,
+                'target'  => $edited ? (string) $edited : null,
+                'state'   => $input->getCmd('option', '') . '.edit.' . $controller . '.data',
+            ];
         } catch (\Throwable $exception) {
             $app->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
         }

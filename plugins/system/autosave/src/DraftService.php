@@ -196,12 +196,13 @@ final class DraftService
     }
 
     /**
-     * Close the submitted form's draft after the model saved it, so that no late autosave stores it again.
+     * Close the submitted form's draft after the save of its item succeeded, so that no late autosave stores it again.
      *
      * Only the submitted draft is closed. The user's other drafts of the item, e.g. of another tab, can hold other
      * work, so they stay and are offered as made before the last save, like an older version of the item.
      *
-     * Called by the system plugin after a FormController save task, never by a request of the draft endpoint.
+     * Called by the system plugin before the response of a FormController save task that succeeded, never by a request
+     * of the draft endpoint.
      *
      * @param   string       $context  The model context, e.g. com_content.article.
      * @param   string|null  $target   The ID of the item that the submitted form edits, or null for a new item.
