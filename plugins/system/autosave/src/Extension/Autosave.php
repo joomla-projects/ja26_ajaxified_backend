@@ -59,6 +59,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         'draft.detect'   => 'detect',
         'draft.read'     => 'read',
         'draft.discard'  => 'discard',
+        'draft.close'    => 'close',
     ];
 
     /**
@@ -223,7 +224,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Clear the drafts of a content item after it is saved.
+     * Close the submitted draft of a content item after it is saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -237,7 +238,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Clear the drafts of an extension item, e.g. a module, after it is saved.
+     * Close the submitted draft of an extension item, e.g. a module, after it is saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -251,7 +252,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Clear the drafts of a user group after it is saved.
+     * Close the submitted draft of a user group after it is saved.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -344,7 +345,9 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
-     * Clear the user's drafts of the item that the native model saved. A failure never changes the native save.
+     * Close the draft of the form that the native model saved. A failure never changes the native save.
+     *
+     * The user's other drafts of the item stay, e.g. of another tab: they are offered as made before the last save.
      *
      * @param   AfterSaveEvent  $event  The event instance.
      *
@@ -383,9 +386,21 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         }
 
         try {
-            $this->drafts()->reconcileSave($context, $table, new Date('now', 'UTC'));
+            // FormController reads the ID of the edited item from the request, also when Save as Copy stores a new row.
+            $edited = (int) $input->getInt($table->getKeyName());
+            $saved  = (int) $table->getId();
+
+            // The saved row is the item of the submitted form, a new item, or a copy of the edited item. Any other
+            // row that the same request saves leaves the draft open.
+            $submitted = $event->getIsNew() ? $edited === 0 || $task === 'save2copy' : $edited === $saved;
+
+            if ($saved <= 0 || !$submitted) {
+                return;
+            }
+
+            $this->drafts()->reconcileSave($context, $edited ? (string) $edited : null, new Date('now', 'UTC'));
         } catch (AutosaveException) {
-            // A context without drafts has nothing to clear.
+            // A context without drafts has nothing to close.
         } catch (\Throwable $exception) {
             $app->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
         }

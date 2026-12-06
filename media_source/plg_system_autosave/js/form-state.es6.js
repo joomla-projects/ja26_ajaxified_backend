@@ -54,9 +54,22 @@ export function editorContents(form, editors) {
 }
 
 /**
+ * Whether a form control holds a password. The password field of Joomla shows its value in a text input while
+ * the user looks at it, so its input is also known by the password group around it.
+ *
+ * @param {Element} element  The form control.
+ *
+ * @returns {boolean}
+ */
+export function isPassword(element) {
+  return element.type === 'password' || element.matches('.password-group input');
+}
+
+/**
  * Read the jform values of a form as the name and value pairs the browser submits.
  *
- * Disabled controls and files are not part of a submitted form, so they are not read.
+ * Disabled controls and files are not part of a submitted form, so they are not read. Passwords are never part of
+ * a draft, so they are not read either.
  *
  * @param {HTMLFormElement} form     The edit form.
  * @param {Object}          editors  The Joomla editor API.
@@ -66,8 +79,11 @@ export function editorContents(form, editors) {
 export function capture(form, editors) {
   const contents = editorContents(form, editors);
   const pairs = [];
+  const data = new FormData(form);
 
-  new FormData(form).forEach((value, name) => {
+  Array.from(form.elements).filter(isPassword).forEach((element) => data.delete(element.name));
+
+  data.forEach((value, name) => {
     if (typeof value !== 'string' || !name.startsWith('jform[')) {
       return;
     }

@@ -11,6 +11,7 @@ namespace Joomla\CMS\Autosave;
 
 use Joomla\CMS\Form\Field\FileField;
 use Joomla\CMS\Form\Field\PasswordField;
+use Joomla\CMS\Form\Field\SubformField;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Form\FormHelper;
 
@@ -34,7 +35,8 @@ final class DraftPayload
     private const MAX_NAME_LENGTH = 1024;
 
     /**
-     * Get the names of the form fields whose values are never stored in a draft.
+     * Get the names of the form fields whose values are never stored in a draft: password and file fields, also
+     * in subforms. In a name, [] stands for any row of a repeatable subform.
      *
      * @param   Form  $form  The prepared edit form.
      *
@@ -44,30 +46,70 @@ final class DraftPayload
      */
     public static function excludedNames(Form $form): array
     {
-        $names   = [];
-        $control = $form->getFormControl();
+        return array_values(array_unique(self::sensitiveNames($form, $form->getFormControl(), [])));
+    }
 
-        // Read the fields as Form::getFieldset() does, without creating and setting up every field.
-        foreach ($form->getXml()->xpath('//field[not(ancestor::field/form/*)]') ?: [] as $element) {
-            $class = FormHelper::loadFieldClass((string) $element['type'] ?: 'text');
+    /**
+     * Get the names of the password and file fields of a form or a subform.
+     *
+     * A subform is read as SubformField::filter() reads it, through SubformField::loadSubForm(), so inline and
+     * external (formsource) subforms are both read. A subform that cannot be read, or that contains itself, is
+     * excluded as a whole.
+     *
+     * @param   Form      $form     The form or subform.
+     * @param   string    $control  The name that the names of its fields start with.
+     * @param   string[]  $sources  The sources of the subforms that contain this form.
+     *
+     * @return  string[]
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private static function sensitiveNames(Form $form, string $control, array $sources): array
+    {
+        $names = [];
 
-            if (!$class || (!is_a($class, PasswordField::class, true) && !is_a($class, FileField::class, true))) {
+        // Read the fields as Form::getFieldset() does, without creating and setting up every field. Fields of
+        // subforms are read with their subform.
+        foreach ($form->getXml()->xpath('//field[not(ancestor::field)]') ?: [] as $element) {
+            $class   = FormHelper::loadFieldClass((string) $element['type'] ?: 'text');
+            $subform = $class && is_a($class, SubformField::class, true);
+
+            if (!$subform && (!$class || (!is_a($class, PasswordField::class, true) && !is_a($class, FileField::class, true)))) {
                 continue;
             }
 
             // Build the control name as FormField::getName() does. Values of a multiple field are submitted below it.
-            $segments   = array_map('strval', $element->xpath('ancestor::fields[@name]/@name') ?: []);
-            $segments[] = (string) $element['name'];
-            $name       = $control === '' ? array_shift($segments) : $control;
+            $groups   = array_map('strval', $element->xpath('ancestor::fields[@name]/@name') ?: []);
+            $segments = [...$groups, (string) $element['name']];
+            $name     = $control === '' ? array_shift($segments) : $control;
 
             foreach ($segments as $segment) {
                 $name .= '[' . $segment . ']';
             }
 
-            $names[] = $name;
+            if (!$subform) {
+                $names[] = $name;
+
+                continue;
+            }
+
+            try {
+                $field = $form->getField((string) $element['name'], $groups ? implode('.', $groups) : null);
+
+                if (!$field instanceof SubformField || \in_array($field->formsource, $sources, true)) {
+                    throw new \RuntimeException('The subform cannot be read.');
+                }
+
+                // The rows of a repeatable subform are named after the field and a number, e.g. accounts0.
+                $children = self::sensitiveNames($field->loadSubForm(), $field->multiple ? $name . '[]' : $name, [...$sources, $field->formsource]);
+            } catch (\RuntimeException | \InvalidArgumentException) {
+                $children = [$name];
+            }
+
+            array_push($names, ...$children);
         }
 
-        return array_values(array_unique($names));
+        return $names;
     }
 
     /**
@@ -77,7 +119,7 @@ final class DraftPayload
      * accepts in one submitted form, because a restore submits them to the native reload task.
      *
      * @param   mixed     $payload   The pairs sent by the browser.
-     * @param   string[]  $excluded  The names of fields whose values are never stored.
+     * @param   string[]  $excluded  The names of fields whose values are never stored, as excludedNames() returns them.
      *
      * @return  array  A list of [name, value] pairs.
      *
@@ -93,7 +135,13 @@ final class DraftPayload
             throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
         }
 
-        $pairs = [];
+        // An excluded name also excludes the values submitted below it, and its [] matches any subform row.
+        $patterns = array_map(
+            static fn (string $name): string => str_replace('\\[\\]', '\\[[^\\[\\]]*\\]', preg_quote($name, '~')),
+            $excluded
+        );
+        $excludedPattern = $patterns ? '~^(?:' . implode('|', $patterns) . ')(?:\\[|$)~D' : null;
+        $pairs           = [];
 
         foreach ($payload as $pair) {
             if (
@@ -105,10 +153,8 @@ final class DraftPayload
                 throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
             }
 
-            foreach ($excluded as $name) {
-                if ($pair[0] === $name || str_starts_with($pair[0], $name . '[')) {
-                    continue 2;
-                }
+            if ($excludedPattern !== null && preg_match($excludedPattern, $pair[0]) !== 0) {
+                continue;
             }
 
             $pairs[] = $pair;

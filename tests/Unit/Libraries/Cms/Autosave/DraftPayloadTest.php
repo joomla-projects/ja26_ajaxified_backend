@@ -10,9 +10,13 @@
 
 namespace Joomla\Tests\Unit\Libraries\Cms\Autosave;
 
+use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Autosave\AutosaveException;
 use Joomla\CMS\Autosave\DraftPayload;
+use Joomla\CMS\Factory;
 use Joomla\CMS\Form\Form;
+use Joomla\CMS\User\User;
+use Joomla\Database\DatabaseInterface;
 use Joomla\Tests\Unit\UnitTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -23,6 +27,43 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 class DraftPayloadTest extends UnitTestCase
 {
+    /**
+     * The application before the test.
+     *
+     * @var    ?CMSApplicationInterface
+     * @since  __DEPLOY_VERSION__
+     */
+    private ?CMSApplicationInterface $previousApplication;
+
+    /**
+     * Fields get the current user from the application, also the fields of subforms.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->previousApplication = Factory::$application;
+        Factory::$application      = $this->createConfiguredStub(CMSApplicationInterface::class, ['getIdentity' => $this->createStub(User::class)]);
+    }
+
+    /**
+     * Restore the application.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    protected function tearDown(): void
+    {
+        Factory::$application = $this->previousApplication;
+
+        parent::tearDown();
+    }
+
     /**
      * Pairs keep their order and repeated names, as a submitted form does.
      *
@@ -147,5 +188,99 @@ class DraftPayloadTest extends UnitTestCase
         sort($names);
 
         $this->assertSame(['jform[params][secret]', 'jform[upload]', 'jform[uploads]'], $names);
+    }
+
+    /**
+     * Passwords in inline, external and nested subforms are never stored, in every row; their other values are.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function testPasswordsInSubformsAreExcluded(): void
+    {
+        $form = $this->form(
+            '<form><fields name="params">'
+            . '<field name="accounts" type="subform" multiple="true"><form>'
+            . '<field name="pass" type="password"/><field name="host" type="text"/>'
+            . '<field name="keys" type="subform" multiple="true"><form><field name="key" type="password"/><field name="note" type="text"/></form></field>'
+            . '</form></field>'
+            . '<field name="single" type="subform"><form><field name="pass" type="password"/><field name="host" type="text"/></form></field>'
+            . '<field name="external" type="subform" multiple="true" formsource="components/com_users/forms/login.xml"/>'
+            . '</fields></form>'
+        );
+
+        $names = DraftPayload::excludedNames($form);
+        sort($names);
+
+        $this->assertSame(
+            [
+                'jform[params][accounts][][keys][][key]',
+                'jform[params][accounts][][pass]',
+                'jform[params][external][][password]',
+                'jform[params][single][pass]',
+            ],
+            $names
+        );
+
+        $kept = [
+            ['jform[params][accounts][accounts0][host]', 'smtp.example.org'],
+            ['jform[params][accounts][accounts3][keys][keys1][note]', 'Backup'],
+            ['jform[params][single][host]', 'imap.example.org'],
+            ['jform[params][external][external0][username]', 'Primary'],
+            ['jform[params][accountsx][accounts0][pass]', 'Other field'],
+        ];
+        $pairs = [
+            ['jform[params][accounts][accounts0][pass]', 'dummy-1'],
+            $kept[0],
+            ['jform[params][accounts][accounts3][pass]', 'dummy-2'],
+            ['jform[params][accounts][accounts3][keys][keys1][key]', 'dummy-3'],
+            $kept[1],
+            ['jform[params][single][pass]', 'dummy-4'],
+            $kept[2],
+            ['jform[params][external][external0][password]', 'dummy-5'],
+            $kept[3],
+            $kept[4],
+        ];
+
+        $this->assertSame($kept, DraftPayload::normalize($pairs, $names));
+    }
+
+    /**
+     * A subform that cannot be read is excluded as a whole, as its passwords cannot be known.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function testUnreadableSubformsAreExcluded(): void
+    {
+        $form = $this->form(
+            '<form><fields name="params">'
+            . '<field name="missing" type="subform" multiple="true" formsource="components/com_example/forms/missing.xml"/>'
+            . '<field name="label" type="text"/>'
+            . '</fields></form>'
+        );
+
+        $this->assertSame(['jform[params][missing]'], DraftPayload::excludedNames($form));
+    }
+
+    /**
+     * Create a form whose fields can be set up.
+     *
+     * @param   string  $xml  The form definition.
+     *
+     * @return  Form
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function form(string $xml): Form
+    {
+        // Form::getInstance() keeps subforms by name, so each form of a test has its own name.
+        $form = new Form('com_example.' . $this->name(), ['control' => 'jform']);
+        $form->setDatabase($this->createStub(DatabaseInterface::class));
+        $form->load($xml);
+
+        return $form;
     }
 }

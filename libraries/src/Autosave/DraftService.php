@@ -12,7 +12,6 @@ namespace Joomla\CMS\Autosave;
 use Joomla\CMS\Application\CMSApplicationInterface;
 use Joomla\CMS\Application\CMSWebApplicationInterface;
 use Joomla\CMS\Date\Date;
-use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
 use Joomla\Registry\Registry;
 
@@ -130,14 +129,15 @@ final class DraftService
     public function execute(string $operation, array $request, User $user, Date $now, Registry $userState): array
     {
         $keys = match ($operation) {
-            'preserve'          => ['draft_id', 'client_revision', 'payload'],
-            'read'              => ['draft_id', 'source_id'],
-            'detect', 'discard' => ['draft_id'],
-            default             => throw new \InvalidArgumentException('Unsupported draft operation.'),
+            'preserve'                   => ['draft_id', 'client_revision', 'payload'],
+            'read'                       => ['draft_id', 'source_id'],
+            'detect', 'discard', 'close' => ['draft_id'],
+            default                      => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
 
-        // Detection may name the draft that the browser tab of a new form kept before a reload.
-        $optional = $operation === 'detect' ? ['source_id' => true] : [];
+        // Detection may name the draft that the browser tab of a new form kept before a reload, and the values that
+        // the form shows.
+        $optional = $operation === 'detect' ? ['source_id' => true, 'payload' => true] : [];
 
         if (
             array_diff_key(array_flip($keys), $request) || array_diff_key($request, array_flip($keys), $optional)
@@ -154,6 +154,15 @@ final class DraftService
             return [];
         }
 
+        // A form that continues the draft of its previous page, e.g. after the native reload task, closes that draft
+        // as a save does. An autosave that the page sent before it was left and that arrives later is then refused,
+        // where it would store a deleted draft again. A draft that the page kept in the session is closed too.
+        if ($operation === 'close') {
+            $this->store->close($this->binding($owner, $request['draft_id'], $now, $userState), $now);
+
+            return [];
+        }
+
         $binding = $this->binding($owner, $request['draft_id'], $now, $userState);
         $current = DraftProvider::resolve($this->application, $binding['context'])->read($binding, $user);
 
@@ -166,16 +175,20 @@ final class DraftService
                 throw new AutosaveException('base_revision_conflict', 'The saved item changed. Recover explicitly in a fresh form.');
             }
 
-            // The binding keeps the names of fields excluded from this form's drafts.
-            $payload = DraftPayload::normalize($request['payload'], $binding['excluded_fields']);
+            // The binding keeps the names of fields excluded from this form's drafts. A form whose edits are undone
+            // sends no values, ordered by its revision like any other autosave.
+            $payload = $request['payload'] === null ? null : DraftPayload::normalize($request['payload'], $binding['excluded_fields']);
             $row     = $this->store->preserve($binding, $request['client_revision'], $payload, $now);
-            $this->store->prune($row);
 
-            return ['modified' => $row['modified']];
+            // The autosave can remove drafts that the form offers, e.g. a draft with the values just autosaved.
+            return ['modified' => $row['modified'], 'pruned' => $this->store->prune($row)];
         }
 
         if ($operation === 'detect') {
-            $candidates = $this->store->find($binding, $now);
+            // A draft with the values that the form shows holds nothing to restore, e.g. after a reload of a form that
+            // shows the values of its session, as a native form does until it is saved or closed.
+            $shown      = isset($request['payload']) ? DraftPayload::normalize($request['payload'], $binding['excluded_fields']) : null;
+            $candidates = $this->store->find($binding, $now, $shown);
 
             // A new form starts fresh. Only the draft that the same browser tab kept, e.g. before a reload, is offered.
             if ($binding['target_id'] === null) {
@@ -214,51 +227,42 @@ final class DraftService
     }
 
     /**
-     * Clear the user's drafts of an item after a native model saved it, and close the submitted draft.
+     * Close the submitted form's draft after a native model saved it, so that no late autosave stores it again.
+     *
+     * Only the submitted draft is closed. The user's other drafts of the item, e.g. of another tab, can hold other
+     * work, so they stay and are offered as made before the last save, like an older version of the item.
      *
      * Called by the system plugin after a FormController save task, never by a browser draft endpoint.
      *
-     * @param   string  $context  The model context, e.g. com_content.article.
-     * @param   Table   $table    The saved table.
-     * @param   Date    $now      The current time.
+     * @param   string       $context  The model context, e.g. com_content.article.
+     * @param   string|null  $target   The ID of the item that the submitted form edits, or null for a new item.
+     * @param   Date         $now      The current time.
      *
      * @return  void
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function reconcileSave(string $context, Table $table, Date $now): void
+    public function reconcileSave(string $context, ?string $target, Date $now): void
     {
         $application = $this->application;
-        $result      = (int) $table->getId();
+        $id          = $application->getInput()->post->get('autosave', [], 'array')['draft_id'] ?? null;
 
-        if ($result <= 0) {
+        if (!\is_string($id)) {
             return;
         }
 
-        // Only a context that keeps drafts is reconciled.
         DraftProvider::resolve($application, $context);
-
         $owner = (int) $application->getIdentity()->id;
-        $id    = $application->getInput()->post->get('autosave', [], 'array')['draft_id'] ?? null;
-        $id    = \is_string($id) ? $id : null;
-
-        // The saved item is the source of truth, and its versions keep its history: the user's other drafts
-        // of it are no longer offered.
-        $this->store->discardItem($owner, $context, (string) $result, $id);
-
-        if ($id === null) {
-            return;
-        }
 
         try {
             $session = $application instanceof CMSWebApplicationInterface ? $application->getSession()->get('registry') : null;
             $binding = $this->binding($owner, $id, $now, $session instanceof Registry ? $session : null);
-        } catch (AutosaveException | \RuntimeException) {
+        } catch (AutosaveException) {
             // A draft that is gone or expired needs no closing.
             return;
         }
 
-        if ($binding['context'] === $context) {
+        if ($binding['context'] === $context && $binding['target_id'] === $target) {
             $this->store->close($binding, $now);
         }
     }

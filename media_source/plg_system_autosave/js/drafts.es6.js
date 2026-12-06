@@ -56,7 +56,11 @@ export default class DraftRuntime {
     this.deadlineTimer = null;
     this.dirtySince = null;
     this.acknowledged = null;
+    // Whether the server may keep values of this form: an autosave was sent, and no undo was acknowledged since.
+    this.mayHaveDraft = false;
     this.lastPreserved = null;
+    // Whether the last autosave removed other drafts, e.g. a draft with the same values, which the form may offer.
+    this.pruned = false;
     this.submitting = false;
     this.hidden = false;
     this.revision = 0;
@@ -134,13 +138,15 @@ export default class DraftRuntime {
 
   /**
    * Autosave at once while the page is hidden. A hidden page can be frozen or closed without notice,
-   * so its timers may never run again.
+   * so its timers may never run again. Newer changes do not wait for an autosave that runs: the server keeps the
+   * newest revision, whichever request arrives first.
    */
   hide() {
     if (this.destroyed) return;
     this.hidden = true;
     if (this.submitting) return;
     this.stopTimers();
+    if (this.pending && this.inFlight) this.inFlight = null;
     if (this.failed) this.retry();
     else this.flush();
   }
@@ -232,40 +238,47 @@ export default class DraftRuntime {
       return Promise.resolve(false);
     }
     // The values the form opened with are no unfinished work, for either new or existing items. When the edits
-    // are undone, a stored draft would only repeat them, so it is removed instead.
+    // are undone, a stored draft would only repeat them, so a revision without values replaces it. A revision, not
+    // a removal: an earlier autosave that reaches the server later is then refused instead of storing it again.
     const initial = this.baseline();
     const undone = initial !== null && same(snapshot.payload, initial);
-    if (undone && !this.lastPreserved && !this.failed) {
+    if (undone && !this.mayHaveDraft) {
       this.status('clean');
       return Promise.resolve(false);
     }
-    const { epoch } = this;
+    // A request may reach storage even if its response never reaches this form.
+    this.mayHaveDraft = true;
+    this.failed = null;
+    this.acknowledged = null;
     this.status('preserving');
-    this.inFlight = (async () => {
+    const write = (async () => {
       try {
-        // The form keeps its draft ID, so a later edit stores the removed draft again.
-        const result = await (undone ? this.discard(this.binding.draftId) : this.request('preserve', snapshot));
-        if (this.destroyed || epoch !== this.epoch) return false;
-        this.failed = null;
+        const result = await this.request('preserve', undone ? { ...snapshot, payload: null } : snapshot);
+        if (this.destroyed || this.inFlight !== write) return false;
+        this.mayHaveDraft = !undone;
+        this.pruned = result.pruned === true;
         this.lastPreserved = undone ? null : result.modified;
         this.acknowledged = undone ? null : snapshot.payload;
         this.status(this.pending ? 'dirty' : (undone ? 'clean' : 'preserved'));
         return !undone;
       } catch (error) {
         // A save of the form ends this draft; the page is about to show the saved item.
-        if (this.destroyed || epoch !== this.epoch || this.submitting) return false;
+        if (this.destroyed || this.inFlight !== write || this.submitting) return false;
         this.failed = snapshot;
         this.blocked = true;
         const state = error.code === 'base_revision_conflict' ? 'conflict' : 'unavailable';
         this.status(RETRYABLE.includes(error.code) ? 'offline' : state, error.code);
         return false;
       } finally {
-        this.inFlight = null;
-        this.stopTimers();
-        this.schedule();
+        if (this.inFlight === write) {
+          this.inFlight = null;
+          this.stopTimers();
+          this.schedule();
+        }
       }
     })();
-    return this.inFlight;
+    this.inFlight = write;
+    return write;
   }
 
   async candidates() {
@@ -274,8 +287,10 @@ export default class DraftRuntime {
       this.status('detecting');
     }
     try {
+      // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
       const result = await this.request('detect', {
         draft_id: this.binding.draftId,
+        payload: this.capture(),
         ...(this.binding.keptDraft ? { source_id: this.binding.keptDraft } : {}),
       });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
@@ -304,6 +319,21 @@ export default class DraftRuntime {
     } catch (error) {
       // Missing and foreign IDs have the same response, and a draft that is not stored needs no removal.
       if (error.code !== 'draft_not_found') throw error;
+    }
+  }
+
+  /**
+   * Close the draft of the page that this form continues, as a save closes it, so that an autosave of that page
+   * that arrives later cannot store it again.
+   *
+   * @param {string} id  The draft of the previous page.
+   */
+  async close(id) {
+    try {
+      await this.request('close', { draft_id: id });
+    } catch (error) {
+      // A draft that is gone or has expired cannot be stored again either.
+      if (!['draft_not_found', 'draft_expired'].includes(error.code)) throw error;
     }
   }
 

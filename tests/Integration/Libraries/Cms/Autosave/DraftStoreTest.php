@@ -64,6 +64,30 @@ class DraftStoreTest extends IntegrationTestCase implements DBTestInterface
         $this->assertSame([['jform[title]', 'Three']], $this->store->read(7, $binding['draft_id'], $this->now)['payload']);
     }
 
+    public function testUndoSupersedesAnEarlierWriteInEitherArrivalOrder(): void
+    {
+        $open = $this->store->prepare(7, $this->descriptor(), $this->now);
+
+        foreach ([true, false] as $writeFirst) {
+            $binding = $this->store->prepare(7, $this->descriptor(), $this->now);
+            $payload = [['jform[title]', 'Edited']];
+
+            if ($writeFirst) {
+                $this->store->preserve($binding, 1, $payload, $this->now);
+            }
+
+            $this->store->preserve($binding, 2, null, $this->now);
+            $this->assertDraftError('revision_conflict', fn () => $this->store->preserve($binding, 1, $payload, $this->now));
+            $this->store->preserve($binding, 2, null, $this->now);
+            $this->assertNull($this->store->read(7, $binding['draft_id'], $this->now)['payload']);
+            $this->assertSame([], $this->store->find($open, $this->now));
+
+            $this->store->preserve($binding, 3, $payload, $this->now);
+            $this->assertSame([$binding['draft_id']], array_column($this->store->find($open, $this->now), 'draft_id'));
+            $this->store->discard(7, $binding['draft_id']);
+        }
+    }
+
     public function testTwoRequestsOfTheSameFormStoreItsDraftOnce(): void
     {
         $binding = $this->store->prepare(7, $this->descriptor(), $this->now);
@@ -128,8 +152,10 @@ class DraftStoreTest extends IntegrationTestCase implements DBTestInterface
     {
         $copy   = $this->stored(7, $this->descriptor(), 'Same', $this->now);
         $latest = $this->stored(7, $this->descriptor(), 'Same', $this->later(1));
-        $this->store->prune($latest);
 
+        // The form learns that a draft it may offer is gone, and only then.
+        $this->assertTrue($this->store->prune($latest));
+        $this->assertFalse($this->store->prune($latest));
         $this->assertDraftError('draft_not_found', fn () => $this->store->read(7, $copy['draft_id'], $this->now));
 
         for ($index = 0; $index < DraftStore::MAX_OWNER_ROWS; $index++) {
@@ -137,7 +163,7 @@ class DraftStoreTest extends IntegrationTestCase implements DBTestInterface
         }
 
         $this->stored(8, $this->descriptor(), 'Other owner', $this->now);
-        $this->store->prune($last);
+        $this->assertTrue($this->store->prune($last));
 
         $this->assertSame(DraftStore::MAX_OWNER_ROWS, $this->rows(7));
         $this->assertDraftError('draft_not_found', fn () => $this->store->read(7, $latest['draft_id'], $this->now));
@@ -146,21 +172,16 @@ class DraftStoreTest extends IntegrationTestCase implements DBTestInterface
 
     public function testDiscardsDeleteOnlyTheOwnersDrafts(): void
     {
-        $kept    = $this->stored(7, $this->descriptor(), 'Submitted', $this->now);
         $cleared = $this->stored(7, $this->descriptor(), 'Other tab', $this->now);
-        $other   = $this->stored(7, ['target' => '43'] + $this->descriptor(), 'Other item', $this->now);
+        $this->stored(7, $this->descriptor(), 'Other tab to keep', $this->now);
         $foreign = $this->stored(8, $this->descriptor(), 'Other owner', $this->now);
 
         $this->assertDraftError('draft_not_found', fn () => $this->store->discard(7, $foreign['draft_id']));
 
-        $this->store->discardItem(7, 'com_content.article', '42', $kept['draft_id']);
-        $this->assertSame(
-            [$kept['draft_id'], $other['draft_id']],
-            $this->db->setQuery('SELECT draft_id FROM #__autosave_drafts WHERE owner_id = 7 ORDER BY target_id')->loadColumn()
-        );
+        $this->store->discard(7, $cleared['draft_id']);
         $this->assertDraftError('draft_not_found', fn () => $this->store->read(7, $cleared['draft_id'], $this->now));
+        $this->assertSame(1, $this->rows(7));
 
-        $this->store->discard(7, $other['draft_id']);
         $this->store->deleteOwner(7);
         $this->assertSame([0, 1], [$this->rows(7), $this->rows(8)]);
     }

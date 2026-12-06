@@ -15,7 +15,6 @@ use Joomla\CMS\Autosave\DraftService;
 use Joomla\CMS\Dispatcher\ComponentDispatcherFactoryInterface;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
-use Joomla\CMS\Table\Table;
 use Joomla\CMS\User\User;
 use Joomla\Component\Content\Administrator\Extension\ContentComponent;
 use Joomla\Component\Content\Administrator\Model\ArticleModel;
@@ -110,6 +109,25 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $this->assertSame(1, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts')->loadResult());
     }
 
+    public function testADraftWithTheValuesThatTheFormShowsIsNotOffered(): void
+    {
+        // The previous page autosaved its values, and the reloaded form shows them from its session.
+        $previous = $this->open();
+        $this->write($previous, 1, 'shown values');
+        $form   = $this->open()['draft_id'];
+        $detect = fn (string $title): array => array_column(
+            $this->execute('detect', ['draft_id' => $form, 'payload' => [['jform[title]', $title]]])['candidates'],
+            'draft_id'
+        );
+
+        $this->assertSame([], $detect('shown values'));
+
+        // The draft is kept, as the form does not autosave the values it opened with, and is offered to a form
+        // that shows other values.
+        $this->assertSame([$previous['draft_id']], $detect('other values'));
+        $this->assertDraftError('invalid_payload', fn () => $this->execute('detect', ['draft_id' => $form, 'payload' => [['task', 'article.save']]]));
+    }
+
     public function testASavedItemPausesTheFormAndMarksItsOlderDrafts(): void
     {
         $older = $this->open();
@@ -119,6 +137,46 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
 
         $this->assertDraftError('base_revision_conflict', fn () => $this->write($form, 1, 'later edit'));
         $this->assertTrue($this->execute('detect', ['draft_id' => $this->open()['draft_id']])['candidates'][0]['conflict']);
+    }
+
+    public function testAnUndoIsOrderedByItsRevisionInEitherArrivalOrder(): void
+    {
+        foreach ([true, false] as $editFirst) {
+            $form = $this->open();
+
+            if ($editFirst) {
+                $this->write($form, 1, 'undone edit');
+            }
+
+            // The undo has no values and the next revision; it is not offered, and the earlier edit cannot replace it.
+            $this->execute('preserve', ['draft_id' => $form['draft_id'], 'client_revision' => 2, 'payload' => null]);
+            $this->assertDraftError('revision_conflict', fn () => $this->write($form, 1, 'undone edit'));
+            $this->assertSame([], $this->execute('detect', ['draft_id' => $this->open()['draft_id']])['candidates']);
+
+            // A later edit of the same form is offered again.
+            $this->write($form, 3, 'next edit');
+            $this->assertSame([$form['draft_id']], array_column($this->execute('detect', ['draft_id' => $this->open()['draft_id']])['candidates'], 'draft_id'));
+            $this->execute('discard', ['draft_id' => $form['draft_id']]);
+        }
+    }
+
+    public function testAFormClosesTheDraftOfThePageItContinues(): void
+    {
+        // The previous page stored its draft, or only kept it in the session; its last autosave arrives late.
+        foreach ([true, false] as $stored) {
+            $previous = $this->open();
+
+            if ($stored) {
+                $this->write($previous, 1, 'before the reload');
+            }
+
+            $this->execute('close', ['draft_id' => $previous['draft_id']]);
+
+            $this->assertDraftError('draft_retired', fn () => $this->write($previous, 2, 'late autosave'));
+            $this->assertSame([], $this->execute('detect', ['draft_id' => $this->open()['draft_id']])['candidates']);
+        }
+
+        $this->assertDraftError('draft_not_found', fn () => $this->execute('close', ['draft_id' => str_repeat('a', 32)]));
     }
 
     public function testOnlyTheOwnerReadsTheDraftsOfAnItem(): void
@@ -167,7 +225,7 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
         $this->assertSame([], $this->execute('detect', ['draft_id' => $form, 'source_id' => $saved['draft_id']])['candidates']);
     }
 
-    public function testASaveClearsTheDraftsOfTheItemAndClosesTheSubmittedForm(): void
+    public function testASaveClosesOnlyTheSubmittedForm(): void
     {
         $otherTab = $this->open();
         $this->write($otherTab, 1, 'other tab');
@@ -181,12 +239,21 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
 
             $this->input = new Input(['id' => 42]);
             $this->input->post->set('autosave', ['draft_id' => $submitted['draft_id']]);
-            $this->service->reconcileSave('com_content.article', $this->table(42), $this->now);
+            $this->service->reconcileSave('com_content.article', '42', $this->now);
 
-            $this->assertDraftError('draft_not_found', fn () => $this->store->read(7, $otherTab['draft_id'], $this->now));
             $this->assertNull($this->store->read(7, $submitted['draft_id'], $this->now)['payload']);
             $this->assertDraftError('draft_retired', fn () => $this->write($submitted, 2, 'late'));
         }
+
+        $this->item->title = 'submitted';
+        $fresh             = $this->open()['draft_id'];
+        $candidates        = $this->execute('detect', ['draft_id' => $fresh])['candidates'];
+        $this->assertSame([$otherTab['draft_id']], array_column($candidates, 'draft_id'));
+        $this->assertTrue($candidates[0]['conflict']);
+        $this->assertSame(
+            [['jform[title]', 'other tab']],
+            $this->execute('read', ['draft_id' => $fresh, 'source_id' => $otherTab['draft_id']])['payload']
+        );
     }
 
     #[DataProvider('invalidRequests')]
@@ -241,14 +308,6 @@ class DraftServiceTest extends IntegrationTestCase implements DBTestInterface
     private function write(array $draft, int $revision, string $title): array
     {
         return $this->execute('preserve', ['draft_id' => $draft['draft_id'], 'client_revision' => $revision, 'payload' => [['jform[title]', $title]]]);
-    }
-
-    private function table(int $id): Table
-    {
-        $table = $this->createStub(Table::class);
-        $table->method('getId')->willReturn($id);
-
-        return $table;
     }
 
     private function assertDraftError(string $code, callable $operation): void

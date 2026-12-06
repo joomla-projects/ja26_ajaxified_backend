@@ -3,11 +3,15 @@
  * @license    GNU General Public License version 2 or later; see LICENSE.txt
  */
 
+import DraftRuntime from '../../../../../../media_source/plg_system_autosave/js/drafts.es6.js';
+
 describe('Test that the autosave system plugin', () => {
   let draftIds;
   // A page autosaves its last changes when it is left, which can be after its test ended. Those requests are
   // not waited for by the next test, and the drafts of the earlier tests are deleted again after each test.
   const allDraftIds = [];
+  // Queries that put back the extension settings that a test changed.
+  let restoreQueries;
 
   // Each page of an edit form has its own draft, which the tests delete.
   const rememberDraft = () => cy.window().then((win) => {
@@ -20,16 +24,17 @@ describe('Test that the autosave system plugin', () => {
 
   // A page that is left autosaves with a request that the browser completes after the page is gone, so Cypress may
   // not report it, e.g. in Chrome, or only seconds later. The stored draft is read instead, once the server has
-  // written it.
-  const storedDraft = (id, attempts = 50) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${id}'`)
+  // written it, or has written what the test waits for.
+  const storedDraft = (id, written = (rows) => rows.length > 0, attempts = 50) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${id}'`)
     .then((rows) => {
-      if (rows.length || attempts === 1) return rows;
+      if (written(rows) || attempts === 1) return rows;
       // eslint-disable-next-line cypress/no-unnecessary-waiting -- Cypress does not retry a database query.
-      return cy.wait(200, { log: false }).then(() => storedDraft(id, attempts - 1));
+      return cy.wait(200, { log: false }).then(() => storedDraft(id, written, attempts - 1));
     });
 
   beforeEach(() => {
     draftIds = [];
+    restoreQueries = [];
     cy.doAdministratorLogin();
     cy.intercept('POST', '**/administrator/index.php*', (request) => {
       const draftId = request.body?.draft_id;
@@ -38,10 +43,12 @@ describe('Test that the autosave system plugin', () => {
       if (task === 'draft.detect') request.alias = 'detectDraft';
       if (task === 'draft.preserve') request.alias = 'preserveDraft';
       if (task === 'draft.discard') request.alias = 'discardDraft';
+      if (task === 'draft.close') request.alias = 'closeDraft';
     });
   });
 
   afterEach(() => {
+    restoreQueries.forEach((query) => cy.task('queryDB', query));
     cy.task('queryDB', `DELETE FROM #__autosave_drafts WHERE draft_id IN ('${allDraftIds.join("','")}')`);
     cy.task('queryDB', "DELETE FROM #__content WHERE title IN ('Autosave fixture', 'Recovered autosave title', 'Recovered autosave title, continued')");
   });
@@ -161,6 +168,19 @@ describe('Test that the autosave system plugin', () => {
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     cy.get('#jform_alias').should('have.value', 'autosave-reload-creation');
     rememberDraft();
+    // The restored form removes the restored draft, then detects the drafts.
+    cy.wait('@discardDraft');
+    cy.wait('@detectDraft');
+    // A reload shows the restored values again, as the native form keeps them in the session. The draft that this
+    // browser tab kept has these values, so it holds nothing to restore and is not offered.
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').then(({ request, response }) => {
+      expect(request.body.source_id).to.equal(draftIds[3]);
+      expect(response.body.data.candidates).to.have.length(0);
+    });
+    cy.get('#jform_alias').should('have.value', 'autosave-reload-creation');
+    cy.get('[data-draft-alert]').should('not.exist');
   });
 
   it('can offer the unsaved new article after the session expired and the user logged in again', () => {
@@ -203,6 +223,9 @@ describe('Test that the autosave system plugin', () => {
 
   it('can restore a draft into the form, also after a reload', () => {
     cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
+      // The article is created without a version. A new installation keeps versions of articles.
+      const versions = () => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__history WHERE item_id = 'com_content.article.${article.id}'`)
+        .then((rows) => Number(rows[0].total));
       cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
       rememberDraft();
       cy.get('#jform_title').clear().type('Recovered autosave title');
@@ -248,23 +271,30 @@ describe('Test that the autosave system plugin', () => {
       cy.clickDialogConfirm(true);
       cy.get('#jform_title').should('have.value', 'Recovered autosave title, continued');
       rememberDraft();
+      // The autosaves and restores never saved the article, so they created no version. Save creates one, as usual.
+      versions().should('equal', 0);
       cy.clickToolbarButton('Save & Close');
       cy.checkForSystemMessage('Article saved.');
+      versions().should('equal', 1);
       cy.task('queryDB', `SELECT title FROM #__content WHERE id = ${article.id}`)
         .then((rows) => expect(rows[0].title).to.equal('Recovered autosave title, continued'));
-      // The saved article is the source of truth, so none of its drafts is offered any more.
-      cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0`))
-        .then((rows) => expect(Number(rows[0].total)).to.equal(0));
+      // Save closes the draft of the saved form. The form that was left for the first restore autosaved other
+      // changes, the Special access, so its draft stays and is offered as made before the save.
+      cy.then(() => cy.task('queryDB', `SELECT draft_id FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0`))
+        .then((rows) => expect(rows.map((row) => row.draft_id)).to.deep.equal([draftIds[1]]));
       cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
       rememberDraft();
-      cy.wait('@detectDraft');
-      cy.get('[data-draft-alert]').should('not.exist');
+      // The earlier pages of this test sent detections that it did not wait for, so the offer is checked on the page:
+      // one draft, made before the save.
+      cy.get('[data-draft-alert]').should('have.attr', 'type', 'warning');
+      cy.get('[data-draft-alert] [data-draft-alert-message="one"]').should('be.visible');
+      cy.get('[data-draft-alert] [data-draft-alert-message="conflict"]').should('be.visible');
       cy.get('#jform_title').should('have.value', 'Recovered autosave title, continued');
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
     });
   });
 
-  it('clears the drafts of an article on Apply', () => {
+  it('closes the draft of an article on Apply', () => {
     cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
       cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
       rememberDraft();
@@ -296,7 +326,7 @@ describe('Test that the autosave system plugin', () => {
   });
 
   [false, true].forEach((creating) => {
-    it(`clears the drafts when ${creating ? 'a new' : 'an existing'} article edited in the editor is saved`, () => {
+    it(`closes the draft when ${creating ? 'a new' : 'an existing'} article edited in the editor is saved`, () => {
       const open = creating
         ? cy.visit('/administrator/index.php?option=com_content&task=article.add')
         : cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
@@ -345,6 +375,40 @@ describe('Test that the autosave system plugin', () => {
     });
   });
 
+  it('keeps the unsaved changes of another tab when the article is saved', () => {
+    cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
+      const edit = `/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`;
+      // The first tab autosaves a change and is closed without saving.
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      cy.get('#jform_metadesc').clear({ force: true }).type('Meta description of another tab', { force: true });
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      // The second tab changes another field and saves the article, without restoring the first tab's changes.
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('#jform_title').clear().type('Recovered autosave title');
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.clickToolbarButton('Save & Close');
+      cy.checkForSystemMessage('Article saved.');
+      cy.task('queryDB', `SELECT title, metadesc FROM #__content WHERE id = ${article.id}`)
+        .then((rows) => expect(rows[0]).to.include({ title: 'Recovered autosave title', metadesc: '' }));
+      // The changes of the first tab are still offered, as made before the save, and can be restored.
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('[data-draft-alert]').should('have.attr', 'type', 'warning')
+        .find('[data-draft-alert-message="conflict"]').should('be.visible');
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="restore"]').click();
+      cy.get('.joomla-dialog-confirm button[data-button-ok]').should('be.visible');
+      cy.clickDialogConfirm(true);
+      cy.get('#jform_metadesc').should('have.value', 'Meta description of another tab');
+      rememberDraft();
+    });
+  });
+
   it('continues the draft of a save that failed', () => {
     cy.db_createArticle({ title: 'Autosave fixture', alias: 'autosave-taken-alias' }).then(() => {
       cy.visit('/administrator/index.php?option=com_content&task=article.add');
@@ -377,26 +441,33 @@ describe('Test that the autosave system plugin', () => {
     cy.get('#jform_title').type('Autosave fixture');
     // The native reload task shows the form of the new type with the values of the form, which continues the draft.
     cy.get('#jform_type').select('list');
-    cy.wait('@discardDraft');
+    cy.wait('@closeDraft').its('response.body.success').should('equal', true);
     cy.wait('@detectDraft');
     rememberDraft();
     cy.get('#jform_type').should('have.value', 'list');
     cy.get('#jform_title').should('have.value', 'Autosave fixture');
     cy.get('[data-draft-state="preserved"]').should('be.visible');
     cy.get('[data-draft-alert]').should('not.exist');
-    cy.then(() => cy.task('queryDB', `SELECT draft_id, payload FROM #__autosave_drafts WHERE draft_id IN ('${draftIds[0]}', '${draftIds[1]}')`))
+    // The draft of the page before the change is closed, as a save closes it, so a late autosave of that page
+    // cannot store it again.
+    cy.then(() => cy.task('queryDB', `SELECT draft_id, payload, saved FROM #__autosave_drafts WHERE draft_id IN ('${draftIds[0]}', '${draftIds[1]}') ORDER BY saved`))
       .then((rows) => {
-        expect(rows).to.have.length(1);
-        expect(rows[0].draft_id).to.equal(draftIds[1]);
+        expect(rows.map((row) => [row.draft_id, Number(row.saved)])).to.deep.equal([[draftIds[1], 0], [draftIds[0], 1]]);
+        expect(rows[1].payload).to.equal(null);
         const values = Object.fromEntries(JSON.parse(rows[0].payload));
         expect(values['jform[title]']).to.equal('Autosave fixture');
         expect(values['jform[type]']).to.equal('list');
       });
-    // A reload offers the values of the new type, not the older values of the form before the change.
+    // A reload shows the values of the new type again, as the native form keeps them in the session. The draft of
+    // the page before the reload has these values, so it holds nothing to restore and is not offered. It is kept, as
+    // the reloaded form does not autosave the values it opened with.
     cy.reload();
     rememberDraft();
-    cy.wait('@detectDraft').its('response.body.data.candidates')
-      .then((candidates) => expect(candidates.map((candidate) => candidate.draft_id)).to.deep.equal([draftIds[1]]));
+    cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 0);
+    cy.get('#jform_type').should('have.value', 'list');
+    cy.get('[data-draft-alert]').should('not.exist');
+    cy.then(() => cy.task('queryDB', `SELECT saved FROM #__autosave_drafts WHERE draft_id = '${draftIds[1]}'`))
+      .then((rows) => expect(Number(rows[0].saved)).to.equal(0));
     cy.clickToolbarButton('Cancel');
   });
 
@@ -494,9 +565,168 @@ describe('Test that the autosave system plugin', () => {
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     // The form waits for a pause in typing before the stored draft is removed.
     cy.get('#jform_title').clear();
-    cy.wait('@discardDraft').its('response.body.success').should('equal', true);
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
-    cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`))
-      .then((rows) => expect(Number(rows[0].total)).to.equal(0));
+    cy.then(() => cy.task('queryDB', `SELECT payload, saved FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`))
+      .then((rows) => {
+        expect(rows[0].payload).to.equal(null);
+        expect(Number(rows[0].saved)).to.equal(0);
+      });
+  });
+
+  it('removes the draft when the changes are undone while they are autosaved and the page is left', () => {
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    // The server stores the edit, but its answer is held, so the page is left while the edit is autosaved.
+    cy.intercept('POST', '**/administrator/index.php*', (request) => {
+      if (new URL(request.url).searchParams.get('task') === 'draft.preserve' && request.body?.client_revision === 1) {
+        request.continue((response) => response.setDelay(10000));
+      }
+    });
+    cy.get('#jform_title').type('Temporary title');
+    cy.then(() => storedDraft(draftIds[0])).then((rows) => expect(rows[0].payload).to.contain('Temporary title'));
+    cy.get('#jform_title').clear();
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft');
+    // The page that is left sends the undo as a newer revision, which replaces the stored edit.
+    cy.then(() => storedDraft(draftIds[0], (rows) => rows[0].payload === null)).then((rows) => expect(rows[0].payload).to.equal(null));
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 0);
+  });
+
+  it('never autosaves a password and keeps the shown password on restore', () => {
+    cy.task('queryDB', "SELECT extension_id, params FROM #__extensions WHERE name = 'plg_authentication_ldap'").then(([ldap]) => {
+      restoreQueries.push(`UPDATE #__extensions SET params = '${ldap.params.replaceAll("'", "''")}' WHERE extension_id = ${ldap.extension_id}`);
+      // The LDAP plugin keeps the password of its directory account, which its form shows as it was saved.
+      cy.db_updateExtensionParameter('host', 'ldap.example.org', 'plg_authentication_ldap');
+      cy.db_updateExtensionParameter('base_dn', 'dc=example,dc=org', 'plg_authentication_ldap');
+      cy.db_updateExtensionParameter('search_string', 'uid=[search]', 'plg_authentication_ldap');
+      cy.db_updateExtensionParameter('password', 'saved-ldap-fixture', 'plg_authentication_ldap');
+      cy.visit(`/administrator/index.php?option=com_plugins&task=plugin.edit&extension_id=${ldap.extension_id}`);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      cy.get('#jform_params_password').should('have.value', 'saved-ldap-fixture').clear().type('typed-ldap-fixture');
+      cy.get('#jform_params_host').clear().type('directory.example.org');
+      cy.wait('@preserveDraft').then(({ request, response }) => {
+        expect(response.body.success).to.equal(true);
+        const values = Object.fromEntries(request.body.payload);
+        expect(values['jform[params][host]']).to.equal('directory.example.org');
+        expect(values).not.to.have.property('jform[params][password]');
+      });
+      cy.then(() => storedDraft(draftIds[0])).then((rows) => {
+        expect(rows[0].payload).to.contain('directory.example.org').and.not.contain('ldap-fixture');
+      });
+      cy.reload();
+      rememberDraft();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('#jform_params_password').should('have.value', 'saved-ldap-fixture');
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="compare"]').click();
+      cy.get('joomla-dialog [data-draft-detail] table').should('contain.text', 'directory.example.org').and('not.contain.text', 'ldap-fixture');
+      cy.get('joomla-dialog [data-draft-detail-toolbar] [data-draft-action="restore"]').should('be.visible').click();
+      cy.get('#jform_params_host').should('have.value', 'directory.example.org');
+      // A draft has no passwords, so the restored form keeps the password that the form showed, and Save keeps it.
+      cy.get('#jform_params_password').should('have.value', 'saved-ldap-fixture');
+      rememberDraft();
+      cy.clickToolbarButton('Save & Close');
+      cy.checkForSystemMessage('Plugin saved.');
+      cy.task('queryDB', `SELECT params FROM #__extensions WHERE extension_id = ${ldap.extension_id}`).then((rows) => {
+        const params = JSON.parse(rows[0].params);
+        expect(params.host).to.equal('directory.example.org');
+        expect(params.password).to.equal('saved-ldap-fixture');
+      });
+    });
+  });
+});
+
+// A page cannot choose in which order the server receives its autosaves, so the autosave runtime of the form is
+// tested on its own, with requests that are answered in a chosen order, as the server answers them.
+describe('Test that the autosave runtime', () => {
+  let values;
+  let requests;
+  let runtime;
+  const initial = [['jform[title]', 'Original']];
+
+  // The server stores the newest revision and refuses an earlier one that arrives later.
+  const answer = (request, stored) => (stored < request.data.client_revision
+    ? request.resolve({ modified: `revision ${request.data.client_revision}` })
+    : request.reject(Object.assign(new Error('Draft request failed'), { code: 'revision_conflict' })));
+
+  beforeEach(() => {
+    values = [['jform[title]', 'Edited']];
+    requests = [];
+    runtime = new DraftRuntime({
+      binding: { draftId: 'draft', interval: 30000 },
+      capture: () => values,
+      baseline: () => initial,
+      onState: () => {},
+    });
+    runtime.request = (operation, data) => new Promise((resolve, reject) => {
+      requests.push({
+        operation, data, resolve, reject,
+      });
+    });
+  });
+
+  afterEach(() => runtime.destroy());
+
+  [true, false].forEach((undoFirst) => {
+    it(`keeps an undo of a page that is left when the ${undoFirst ? 'undo' : 'edit'} arrives first`, async () => {
+      runtime.changed();
+      const edit = runtime.flush();
+      // The edit is undone and the page is left before the edit is answered.
+      values = initial;
+      runtime.changed();
+      runtime.leave();
+      const undo = runtime.inFlight;
+
+      expect(requests.map(({ operation, data }) => [operation, data.client_revision, data.payload]))
+        .to.deep.equal([['preserve', 1, [['jform[title]', 'Edited']]], ['preserve', 2, null]]);
+
+      if (undoFirst) {
+        answer(requests[1], 0);
+        await undo;
+        answer(requests[0], 2);
+        await edit;
+      } else {
+        answer(requests[0], 0);
+        await edit;
+        answer(requests[1], 1);
+        await undo;
+      }
+
+      expect([runtime.state, runtime.failed, runtime.blocked, runtime.mayHaveDraft]).to.deep.equal(['clean', null, false, false]);
+
+      // The next edit of the form is autosaved with a newer revision.
+      runtime.show();
+      values = [['jform[title]', 'Next edit']];
+      runtime.changed();
+      const next = runtime.flush();
+      expect(requests[2].data).to.deep.equal({ draft_id: 'draft', client_revision: 3, payload: values });
+      answer(requests[2], 2);
+      expect(await next).to.equal(true);
+    });
+  });
+
+  it('sends newer changes at once when the page is hidden during an autosave', async () => {
+    runtime.changed();
+    const edit = runtime.flush();
+    values = [['jform[title]', 'Newer']];
+    runtime.changed();
+    runtime.hide();
+    const newer = runtime.inFlight;
+
+    expect(requests.map(({ data }) => [data.client_revision, data.payload]))
+      .to.deep.equal([[1, [['jform[title]', 'Edited']]], [2, values]]);
+
+    // The newer revision is stored first, so the earlier one is refused, which the form ignores.
+    answer(requests[1], 0);
+    expect(await newer).to.equal(true);
+    answer(requests[0], 2);
+    expect(await edit).to.equal(false);
+    expect([runtime.state, runtime.acknowledged, runtime.failed]).to.deep.equal(['preserved', values, null]);
   });
 });

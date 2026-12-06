@@ -145,8 +145,10 @@ const mountDraftForm = (form, configuration) => {
     // A server that cannot be reached is tried again after the interval, and no more often.
     clearTimeout(recovery);
     if (state === 'offline') recovery = setTimeout(() => recover(), configuration.interval);
-    // An autosave that reached the server also detects the drafts that could not be detected before.
-    else if (state === 'preserved' && undetected) recover();
+    // An autosave that reached the server also detects the drafts that could not be detected before, and the
+    // offered drafts again when it removed drafts, e.g. a draft with the values that the browser restored into the
+    // form when it went back to the page.
+    else if (state === 'preserved' && (undetected || runtime.pruned)) recover();
   };
 
   if (!configuration.available) {
@@ -160,12 +162,14 @@ const mountDraftForm = (form, configuration) => {
   };
 
   // The form shows the values of a draft that the previous page handed to it: a restored draft, which the native
-  // reload task shows, or the draft of a save that failed. The handed draft is discarded once this form keeps the values.
+  // reload task shows, or the draft of the previous page, e.g. of a save that failed. The handed draft is removed
+  // once this form keeps the values.
   const handed = takeOver(configuration);
   const source = configuration.unsaved ? handed?.draftId ?? null : null;
   // This form continues the work of that draft, so its values are unsaved. The native form keeps showing the
   // session data until it is saved or closed, also when the page is reloaded; the work done since is then in the
-  // draft of the previous page, which the form offers like any other draft.
+  // draft of the previous page, which the form offers like any other draft. Without such work, that draft has the
+  // values that the form shows, so it is not offered.
   const continued = source !== null;
   const read = () => capture(form, editors);
   // The form as rendered.
@@ -202,9 +206,8 @@ const mountDraftForm = (form, configuration) => {
     const key = JSON.stringify(read());
     if (key === last) return;
     last = key;
-    // Values that are back to how the form opened, before anything was kept, need no autosave. An autosave that
-    // runs may keep values, so its draft is removed once it ends.
-    if (!continued && !runtime.lastPreserved && !runtime.inFlight && !runtime.pending && key === JSON.stringify(initial)) return;
+    // Values that are back to how the form opened, before anything was kept, need no autosave.
+    if (!continued && !runtime.mayHaveDraft && !runtime.pending && key === JSON.stringify(initial)) return;
     runtime.changed();
   };
   disposers.push(watch(form, check));
@@ -422,7 +425,7 @@ const mountDraftForm = (form, configuration) => {
       if (runtime.state === 'offline') recovery = setTimeout(() => recover(), configuration.interval);
     } else if (runtime.state === 'offline' && runtime.failed) {
       runtime.retry();
-    } else if (undetected) {
+    } else if (undetected || (runtime.pruned && candidates.length)) {
       refresh().catch(() => {
         // Detection shows its own status.
       });
@@ -439,9 +442,15 @@ const mountDraftForm = (form, configuration) => {
     if (handed.restored) {
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
     }
-    // Discard the restored draft only after its values are preserved in this form's draft.
+    // Remove the handed draft only after its values are preserved in this form's draft. A restored draft is
+    // discarded, as Discard does: its form may still be open in another tab, which then stores it again. The draft
+    // of the previous page is closed, as a save closes it: that page is gone, but an autosave that it sent as it was
+    // left can still arrive, and must not store the draft again.
     runtime.flush()
-      .then((preserved) => (preserved ? runtime.discard(source) : null))
+      .then((preserved) => {
+        if (!preserved) return null;
+        return handed.restored ? runtime.discard(source) : runtime.close(source);
+      })
       .then(() => (destroyed ? null : refresh()))
       .catch(() => {
         // The status shows a failed preservation; the restored draft stays available.

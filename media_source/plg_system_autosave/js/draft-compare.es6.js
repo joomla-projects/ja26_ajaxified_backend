@@ -2,6 +2,7 @@
  * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
  * @license    GNU General Public License version 2 or later; see LICENSE.txt
  */
+import { isPassword } from './form-state.es6.js';
 
 /**
  * Group name and value pairs by name, keeping the submitted order of the values.
@@ -239,7 +240,9 @@ export function compareDraft(form, current, draft) {
 /**
  * Submit draft values to the native reload task, which shows them in the edit form without saving.
  *
- * The control fields of the edit form are kept, such as the form token and the return URL.
+ * The control fields of the edit form are kept, such as the form token and the return URL. Passwords are never
+ * part of a draft, so the passwords that the form shows are kept too, e.g. a saved API key, which a save would
+ * otherwise clear. A password in a subform row that the draft does not have is left out with its row.
  *
  * @param {HTMLFormElement}      form   The edit form.
  * @param {string}               task   The reload task, for example article.reload.
@@ -273,6 +276,16 @@ export function restoreDraft(form, task, pairs) {
   });
 
   pairs.forEach(([name, value]) => add(name, value));
+
+  Array.from(form.elements).filter(isPassword).forEach((element) => {
+    if (element.disabled || !element.name.startsWith('jform[')) return;
+    const row = element.closest('.subform-repeatable-group[data-group]');
+    const key = row ? `[${row.dataset.group}]` : '';
+    const at = key ? element.name.indexOf(key) : -1;
+    if (at !== -1 && !pairs.some(([name]) => name.startsWith(element.name.slice(0, at + key.length)))) return;
+    add(element.name, element.value);
+  });
+
   add('task', '');
   document.body.append(target);
   Joomla.submitform(task, target);

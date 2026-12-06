@@ -157,7 +157,7 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         ];
     }
 
-    public function testFourOperationsUseOneNativeEnvelopeAndReleaseTheSessionUnwrittenBeforeProviderWork(): void
+    public function testTheOperationsUseOneNativeEnvelopeAndReleaseTheSessionUnwrittenBeforeProviderWork(): void
     {
         [$detect] = $this->request('draft.detect', ['draft_id' => $this->draftId]);
         $this->assertSame(1, $this->loads);
@@ -177,6 +177,9 @@ class AutosaveTest extends IntegrationTestCase implements \Joomla\Tests\Integrat
         [$read] = $this->request('draft.read', ['draft_id' => $this->draftId, 'source_id' => $source]);
         $this->assertTrue($read['success']);
         $this->assertSame([['jform[title]', 'Private selected value']], $read['data']['payload']);
+        [$close] = $this->request('draft.close', ['draft_id' => $source]);
+        $this->assertSame([], $close['data']);
+        $this->assertSame(1, (int) $this->db->setQuery('SELECT saved FROM #__autosave_drafts WHERE draft_id = ' . $this->db->quote($source))->loadResult());
         [$discard] = $this->request('draft.discard', ['draft_id' => $source]);
         $this->assertSame([], $discard['data']);
         $this->assertSame(0, (int) $this->db->setQuery('SELECT COUNT(*) FROM #__autosave_drafts WHERE draft_id = ' . $this->db->quote($source))->loadResult());

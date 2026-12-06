@@ -1573,9 +1573,16 @@ class JoomlaInstallerScript
         ];
 
         try {
-            $model->save($task);
+            $saved = $model->save($task);
         } catch (Exception $e) {
             $this->collectError(__METHOD__, $e);
+
+            return false;
+        }
+
+        // The model returns false for a task that it could not save, e.g. an invalid one, instead of throwing
+        if (!$saved) {
+            $this->collectError(__METHOD__, new RuntimeException('The scheduled task "Delete Expired Autosave Drafts" could not be created.'));
 
             return false;
         }

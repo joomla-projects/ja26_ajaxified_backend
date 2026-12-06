@@ -151,14 +151,18 @@ final class DraftStore
     /**
      * List the owner's other unsaved drafts of the same item, newest first, without their values.
      *
-     * @param   array  $binding  The draft of the form that is open.
-     * @param   Date   $now      The current time.
+     * A draft with the values that the form shows holds nothing to restore, e.g. the draft of a page that was
+     * reloaded, so it is not listed. It is kept: the form may not autosave these values, as it opened with them.
+     *
+     * @param   array   $binding  The draft of the form that is open.
+     * @param   Date    $now      The current time.
+     * @param   ?array  $shown    The values that the form shows, normalized, if known.
      *
      * @return  array  The draft headers.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function find(array $binding, Date $now): array
+    public function find(array $binding, Date $now, ?array $shown = null): array
     {
         $instant = $now->toSql();
         $query   = $this->sameItem($binding)
@@ -166,10 +170,17 @@ final class DraftStore
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('expires') . ' > :now')
             ->where($this->db->quoteName('saved') . ' = 0')
+            ->where($this->db->quoteName('payload') . ' IS NOT NULL')
             ->where($this->db->quoteName('draft_id') . ' <> :draft')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':now', $instant)
             ->bind(':draft', $binding['draft_id']);
+
+        if ($shown !== null) {
+            $digest = hash('sha256', self::encode($shown));
+            $query->where($this->db->quoteName('payload_digest') . ' <> :digest')
+                ->bind(':digest', $digest);
+        }
 
         return $this->db->setQuery($query, 0, self::MAX_OWNER_ROWS)->loadAssocList();
     }
@@ -177,9 +188,13 @@ final class DraftStore
     /**
      * Store a newer revision of a draft's values, storing the draft first if its form has not kept values yet.
      *
+     * A form whose edits are undone stores a revision without values instead of deleting its draft. The draft is then
+     * offered no more, and an earlier revision that arrives later, e.g. a request of a page that was left, is refused
+     * by its revision. A deleted draft would be stored again by it.
+     *
      * @param   array    $binding   The draft, as prepare() or read() returns it.
      * @param   integer  $revision  The revision that the browser numbered these values with.
-     * @param   array    $payload   The [name, value] pairs of the form.
+     * @param   ?array   $payload   The form values, or null when the user has undone all edits.
      * @param   Date     $now       The current time.
      *
      * @return  array  The draft row after the write.
@@ -188,11 +203,11 @@ final class DraftStore
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function preserve(array $binding, int $revision, array $payload, Date $now): array
+    public function preserve(array $binding, int $revision, ?array $payload, Date $now): array
     {
-        $encoded = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $encoded = $payload === null ? null : self::encode($payload);
 
-        if (\strlen($encoded) > self::MAX_PAYLOAD_BYTES) {
+        if ($encoded !== null && \strlen($encoded) > self::MAX_PAYLOAD_BYTES) {
             throw new AutosaveException('payload_too_large', 'The draft is too large. Ordinary saving remains available.');
         }
 
@@ -205,7 +220,7 @@ final class DraftStore
         $values = [
             'client_revision' => $revision,
             'payload'         => $encoded,
-            'payload_digest'  => hash('sha256', $encoded),
+            'payload_digest'  => $encoded === null ? null : hash('sha256', $encoded),
             'modified'        => $now->toSql(),
             'expires'         => min($this->deadline($now, self::IDLE_TTL), $deadline),
         ];
@@ -255,7 +270,8 @@ final class DraftStore
     }
 
     /**
-     * Close the draft of a form that was saved, so that no late autosave of that form stores it again.
+     * Close the draft of a form that was saved or that another form continues, so that no late autosave of that
+     * form stores it again.
      *
      * @param   array  $binding  The draft, as prepare() or read() returns it.
      * @param   Date   $now      The current time.
@@ -277,7 +293,9 @@ final class DraftStore
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $this->db->setQuery($this->update($binding, $values))->execute();
 
-            if ($this->load((int) $binding['owner_id'], $binding['draft_id']) !== null || $this->insert($binding, $values)) {
+            $row = $this->load((int) $binding['owner_id'], $binding['draft_id']);
+
+            if ($row === null ? $this->insert($binding, $values) : (bool) $row['saved']) {
                 return;
             }
         }
@@ -316,21 +334,26 @@ final class DraftStore
      *
      * @param   array  $row  The draft after the write, as preserve() returns it.
      *
-     * @return  void
+     * @return  boolean  Whether drafts were deleted, so that a form offers its drafts again.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function prune(array $row): void
+    public function prune(array $row): bool
     {
-        // The draft just written is the newest copy, so the list of drafts offers these values once.
-        $query = $this->sameItem($row)
-            ->delete($this->db->quoteName('#__autosave_drafts'))
-            ->where($this->db->quoteName('saved') . ' = 0')
-            ->where($this->db->quoteName('payload_digest') . ' = :digest')
-            ->where($this->db->quoteName('draft_id') . ' <> :draft')
-            ->bind(':digest', $row['payload_digest'])
-            ->bind(':draft', $row['draft_id']);
-        $this->db->setQuery($query)->execute();
+        $deleted = false;
+
+        if ($row['payload'] !== null) {
+            // The draft just written is the newest copy, so the list of drafts offers these values once.
+            $query = $this->sameItem($row)
+                ->delete($this->db->quoteName('#__autosave_drafts'))
+                ->where($this->db->quoteName('saved') . ' = 0')
+                ->where($this->db->quoteName('payload_digest') . ' = :digest')
+                ->where($this->db->quoteName('draft_id') . ' <> :draft')
+                ->bind(':digest', $row['payload_digest'])
+                ->bind(':draft', $row['draft_id']);
+            $this->db->setQuery($query)->execute();
+            $deleted = $this->db->getAffectedRows() > 0;
+        }
 
         $owner = (int) $row['owner_id'];
         $query = $this->db->createQuery()
@@ -348,37 +371,24 @@ final class DraftStore
                 ->whereIn($this->db->quoteName('draft_id'), $older, ParameterType::STRING)
                 ->bind(':owner', $owner, ParameterType::INTEGER);
             $this->db->setQuery($query)->execute();
+            $deleted = true;
         }
+
+        return $deleted;
     }
 
     /**
-     * Delete the drafts that a user has of a saved item, after the user saved it.
+     * Encode draft values as they are stored. Their digest identifies the same values in other drafts.
      *
-     * @param   integer      $owner    The user ID.
-     * @param   string       $context  The draft context, e.g. com_content.article.
-     * @param   string       $target   The ID of the saved item.
-     * @param   string|null  $keep     The draft submitted with the save, which the save closes instead.
+     * @param   array  $payload  The normalized form values.
      *
-     * @return  void
+     * @return  string
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function discardItem(int $owner, string $context, string $target, ?string $keep = null): void
+    private static function encode(array $payload): string
     {
-        $query = $this->db->createQuery()
-            ->delete($this->db->quoteName('#__autosave_drafts'))
-            ->where($this->db->quoteName('owner_id') . ' = :owner')
-            ->where($this->db->quoteName('context') . ' = :context')
-            ->where($this->db->quoteName('target_id') . ' = :target')
-            ->bind(':owner', $owner, ParameterType::INTEGER)
-            ->bind(':context', $context)
-            ->bind(':target', $target);
-
-        if ($keep !== null) {
-            $query->where($this->db->quoteName('draft_id') . ' <> :keep')->bind(':keep', $keep);
-        }
-
-        $this->db->setQuery($query)->execute();
+        return json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
     /**
