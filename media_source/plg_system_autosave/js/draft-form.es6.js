@@ -6,7 +6,7 @@ import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
 import DraftRuntime from './drafts.es6.js';
 import {
-  capture, editorContents, formEditors, watch,
+  capture, editorContents, excludedBy, formEditors, watch,
 } from './form-state.es6.js';
 import { compareDraft, restoreDraft } from './draft-compare.es6.js';
 import {
@@ -23,10 +23,13 @@ const HANDOVER = 'plg_system_autosave.handover';
  * @param {Object}  configuration  The form configuration.
  * @param {string}  draftId        The draft.
  * @param {boolean} restored       Whether the draft is restored, rather than saved.
+ * @param {number}  [revision]     The revision of the restored draft that was read.
  */
-const handOver = (configuration, draftId, restored) => {
+const handOver = (configuration, draftId, restored, revision = null) => {
   try {
-    globalThis.sessionStorage.setItem(HANDOVER, JSON.stringify({ context: configuration.context, draftId, restored }));
+    globalThis.sessionStorage.setItem(HANDOVER, JSON.stringify({
+      context: configuration.context, draftId, restored, revision,
+    }));
   } catch (error) {
     // Without session storage the draft stays available until it is saved, discarded or expires.
   }
@@ -37,7 +40,7 @@ const handOver = (configuration, draftId, restored) => {
  *
  * @param {Object} configuration  The form configuration.
  *
- * @returns {Object|null} The draft ID and whether it was restored.
+ * @returns {Object|null} The draft ID, whether it was restored, and the revision that was restored.
  */
 const takeOver = (configuration) => {
   try {
@@ -46,72 +49,6 @@ const takeOver = (configuration) => {
     return value?.context === configuration.context && typeof value.draftId === 'string' ? value : null;
   } catch (error) {
     return null;
-  }
-};
-
-/** Session storage key of the drafts that the forms of new items keep in this browser tab, by context. */
-const KEPT = 'plg_system_autosave.creation';
-
-/** The number of drafts a browser tab keeps per context, as many as the server keeps drafts of a user. */
-const KEPT_LIMIT = 64;
-
-/**
- * Read the drafts of new items that this browser tab keeps, by context.
- *
- * @returns {Object}
- */
-const keptByContext = () => {
-  try {
-    const value = JSON.parse(globalThis.sessionStorage.getItem(KEPT));
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  } catch (error) {
-    return {};
-  }
-};
-
-/**
- * Remember the draft of a new item's form in this browser tab, once the form has kept values. The drafts of the
- * earlier pages of the tab stay remembered: a page that is shown again starts with its form as it opened, and the
- * work of each earlier page is in its own draft, which the tab offers again.
- *
- * @param {Object} configuration  The form configuration.
- */
-const keep = (configuration) => {
-  const kept = keptByContext();
-  const drafts = Array.isArray(kept[configuration.context]) ? kept[configuration.context] : [];
-
-  kept[configuration.context] = [...drafts.filter((id) => id !== configuration.draftId), configuration.draftId].slice(-KEPT_LIMIT);
-
-  try {
-    globalThis.sessionStorage.setItem(KEPT, JSON.stringify(kept));
-  } catch (error) {
-    // Without session storage a reload starts the new item fresh.
-  }
-};
-
-/**
- * Get the drafts that the forms of new items kept in this browser tab, when the tab shows the form again: the page
- * is reloaded or restored, or opened from its own address. Joomla does that after the session expired: the
- * reloaded page shows the login form, and the login returns to the page (mod_login). A new form that is opened,
- * e.g. with New from the list, starts fresh, so it offers no draft.
- *
- * @param {Object} configuration  The form configuration.
- *
- * @returns {Array<string>}
- */
-const keptDrafts = (configuration) => {
-  try {
-    const navigation = globalThis.performance.getEntriesByType('navigation')[0]?.type;
-    const again = ['reload', 'back_forward'].includes(navigation) || globalThis.document.referrer === globalThis.location.href;
-    const drafts = keptByContext()[configuration.context];
-
-    if (!configuration.creating || !again || !Array.isArray(drafts)) {
-      return [];
-    }
-
-    return drafts.filter((id) => typeof id === 'string').slice(-KEPT_LIMIT);
-  } catch (error) {
-    return [];
   }
 };
 
@@ -131,7 +68,6 @@ const mountDraftForm = (form, configuration) => {
   const node = (selector) => nodes(selector)[0];
   const disposers = [];
   let destroyed = false;
-  let kept = false;
   let problem = null;
   let recovery = null;
   let recover = () => {};
@@ -160,10 +96,6 @@ const mountDraftForm = (form, configuration) => {
   };
 
   const render = ({ state, code }) => {
-    if (state === 'preserved' && configuration.creating && !kept) {
-      kept = true;
-      keep(configuration);
-    }
     // From the first change until it is autosaved, the status shows "Autosaving...": changes wait for a pause in
     // typing and are then autosaved. Both show the same element, so its spinner turns without interruption.
     const shown = state === 'dirty' ? 'preserving' : state;
@@ -176,8 +108,7 @@ const mountDraftForm = (form, configuration) => {
     clearTimeout(recovery);
     if (state === 'offline') recovery = setTimeout(() => recover(), configuration.interval);
     // An autosave that reached the server also detects the drafts that could not be detected before, and the
-    // offered drafts again when it removed drafts, e.g. a draft with the values that the browser restored into the
-    // form when it went back to the page.
+    // offered drafts again when it removed drafts, e.g. the oldest drafts above the limit.
     else if (state === 'preserved' && (undetected || runtime.pruned)) recover();
   };
 
@@ -201,12 +132,14 @@ const mountDraftForm = (form, configuration) => {
   // draft of the previous page, which the form offers like any other draft. Without such work, that draft has the
   // values that the form shows, so it is not offered.
   const continued = source !== null;
-  const read = () => capture(form, editors);
+  // The fields that the draft never stores are not read, so a change of them alone is not autosaved or compared.
+  const excluded = excludedBy(configuration.excluded || []);
+  const read = () => capture(form, editors, excluded);
   // The form as rendered.
   let initial = read();
   let last = JSON.stringify(initial);
   const runtime = new DraftRuntime({
-    configuration: { ...configuration, keptDrafts: keptDrafts(configuration) },
+    configuration,
     capture: read,
     baseline: () => {
       settleEditors();
@@ -230,12 +163,31 @@ const mountDraftForm = (form, configuration) => {
       initial = initial.map(([field, value]) => [field, field === name ? content : value]);
     });
   };
+  /**
+   * Whether the values only add fields to the values the form opened with, which keep their values. A script can
+   * add a field after the page loaded, e.g. the ordering of a module, which is loaded from the server.
+   *
+   * @param {Array<Array<string>>} values  The values of the form.
+   *
+   * @returns {boolean}
+   */
+  const addsFields = (values) => {
+    const known = new Set(initial.map(([name]) => name));
+    const kept = values.filter(([name]) => known.has(name));
+    return kept.length < values.length && JSON.stringify(kept) === JSON.stringify(initial);
+  };
   const check = () => {
     if (destroyed) return;
     settleEditors();
-    const key = JSON.stringify(read());
+    const values = read();
+    const key = JSON.stringify(values);
     if (key === last) return;
     last = key;
+    // A field that a script adds before the user changed anything belongs to the form as it opened.
+    if (!continued && runtime.revision === 0 && addsFields(values)) {
+      initial = values;
+      return;
+    }
     // Values that are back to how the form opened, before anything was kept, need no autosave.
     if (!continued && !runtime.mayHaveDraft && !runtime.pending && key === JSON.stringify(initial)) return;
     runtime.changed();
@@ -328,7 +280,7 @@ const mountDraftForm = (form, configuration) => {
       Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_TITLE'),
     ))) return;
     if (destroyed) return;
-    handOver(configuration, sourceId, true);
+    handOver(configuration, sourceId, true, result.client_revision);
     restoreDraft(form, configuration.reloadTask, result.payload);
   };
 
@@ -413,7 +365,14 @@ const mountDraftForm = (form, configuration) => {
         expires: candidate.expires,
         expiresLabel: candidate.expires_label,
       })),
-      actions: { compare, restore, discard: (id) => runtime.discard(id) },
+      actions: {
+        compare,
+        restore,
+        // A draft is discarded as it was listed.
+        discard: (id) => runtime.discard(id, candidates.find((candidate) => candidate.draft_id === id)?.client_revision),
+        // A draft that changed since it was listed is offered as it is now.
+        refresh: () => refresh(),
+      },
       onChange: (remaining) => {
         candidates = candidates.filter((candidate) => remaining.some((entry) => entry.id === candidate.draft_id));
         showAlert();
@@ -429,16 +388,19 @@ const mountDraftForm = (form, configuration) => {
         Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_ALL'),
         Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARD_CONFIRM_TITLE'),
       )) || destroyed) return;
-      const ids = candidates.map((candidate) => candidate.draft_id);
-      await ids.reduce((previous, id) => previous.then(() => runtime.discard(id)), Promise.resolve());
+      // The drafts are discarded as they are listed.
+      await candidates.reduce(
+        (previous, candidate) => previous.then(() => runtime.discard(candidate.draft_id, candidate.client_revision)),
+        Promise.resolve(),
+      );
       if (destroyed) return;
       candidates = [];
       removeAlert();
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_DISCARDED')] }, undefined, true);
     } catch (error) {
       if (destroyed || error.name === 'AbortError') return;
-      Joomla.renderMessages({ error: [errorMessage(error.code)] }, undefined, true);
-      // Show the drafts that are left.
+      Joomla.renderMessages({ [error.code === 'draft_changed' ? 'warning' : 'error']: [errorMessage(error.code)] }, undefined, true);
+      // Show the drafts that are left, as they are now.
       refresh().catch(() => {});
     } finally {
       button.disabled = false;
@@ -471,17 +433,21 @@ const mountDraftForm = (form, configuration) => {
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
     }
     // Remove the handed draft only after its values are preserved in this form's draft. A restored draft is
-    // discarded, as Discard does: if its form is still open in another tab, that tab reports that its autosave has
-    // expired. The draft of the previous page is closed, as a save closes it: that page is gone, but an autosave that
-    // it sent as it was left can still arrive, and is refused.
+    // discarded as it was read, as Discard does: if its form is still open in another tab, that tab reports that its
+    // autosave has expired, but newer work that it autosaved since the read is kept and offered. The draft of the
+    // previous page is closed, as a save closes it: that page is gone, but an autosave that it sent as it was left can
+    // still arrive, and is refused.
     runtime.flush()
       .then((preserved) => {
         if (!preserved) return null;
-        return handed.restored ? runtime.discard(source) : runtime.close(source);
+        return handed.restored ? runtime.discard(source, handed.revision) : runtime.close(source);
+      })
+      .catch(() => {
+        // The status shows a failed preservation; the restored draft stays available, as does a draft that changed.
       })
       .then(() => (destroyed ? null : refresh()))
       .catch(() => {
-        // The status shows a failed preservation; the restored draft stays available.
+        // Detection owns its status.
       });
   } else {
     refresh().catch(() => {
@@ -507,8 +473,6 @@ const mountDraftForm = (form, configuration) => {
   listen(globalThis.window, 'pagehide', (event) => {
     check();
     const autosaving = runtime.pending || runtime.inFlight;
-    // The page will not show that its last values are autosaved, so this browser tab keeps the draft now.
-    if (autosaving && configuration.creating && !kept) keep(configuration);
     // The reload task of the form shows this form again with its values, e.g. after the field type or the category
     // changed, as a failed save does. That form continues the draft of this page.
     if ((autosaving || runtime.lastPreserved) && form.elements.namedItem('task')?.value === configuration.reloadTask) {

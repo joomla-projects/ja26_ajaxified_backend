@@ -170,11 +170,14 @@ final class DraftStore
      * A draft with the values that the form shows holds nothing to restore, e.g. the draft of a page that was
      * reloaded, so it is not listed. It is kept: the form may not autosave these values, as it opened with them.
      *
+     * Drafts with the same values are listed once, as the newest of them. The others are kept: each can be the draft
+     * of a form that is still open, e.g. in another tab, which continues to autosave in it.
+     *
      * @param   array   $draft  The draft of the form that is open.
      * @param   Date    $now    The current time.
      * @param   ?array  $shown  The values that the form shows, normalized, if known.
      *
-     * @return  array  The draft headers.
+     * @return  array  The draft headers, with the revision that a discard of the draft names.
      *
      * @since   __DEPLOY_VERSION__
      */
@@ -182,7 +185,7 @@ final class DraftStore
     {
         $instant = $now->toSql();
         $query   = $this->sameItem($draft)
-            ->select($this->db->quoteName(['draft_id', 'baseline_revision', 'modified', 'expires']))
+            ->select($this->db->quoteName(['draft_id', 'client_revision', 'payload_digest', 'baseline_revision', 'modified', 'expires']))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('expires') . ' > :now')
             ->where($this->db->quoteName('saved') . ' = 0')
@@ -198,7 +201,16 @@ final class DraftStore
                 ->bind(':digest', $digest);
         }
 
-        return $this->db->setQuery($query, 0, self::MAX_OWNER_ROWS)->loadAssocList();
+        $headers = [];
+
+        foreach ($this->db->setQuery($query, 0, self::MAX_OWNER_ROWS)->loadAssocList() as $row) {
+            $values = $row['payload_digest'];
+            unset($row['payload_digest']);
+            $row['client_revision'] = (int) $row['client_revision'];
+            $headers[$values] ??= $row;
+        }
+
+        return array_values($headers);
     }
 
     /**
@@ -302,38 +314,69 @@ final class DraftStore
     }
 
     /**
-     * Delete a draft of its owner.
+     * Delete a draft of its owner, as it was read or listed, and the owner's other unsaved drafts of the same item
+     * with the same values, which the list showed as this draft.
      *
-     * @param   integer  $owner  The user ID of the owner.
-     * @param   string   $id     The draft ID.
+     * A draft that changed since, e.g. in a form that is still open in another tab, holds newer work, so it is kept.
+     *
+     * @param   integer  $owner     The user ID of the owner.
+     * @param   string   $id        The draft ID.
+     * @param   integer  $revision  The revision of the draft that was read or listed.
+     * @param   string   $keep      The draft of the form that asks, which is never deleted.
      *
      * @return  void
      *
-     * @throws  AutosaveException  When the owner has no such draft.
+     * @throws  AutosaveException  When the owner has no such draft, or it changed since.
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function discard(int $owner, string $id): void
+    public function discard(int $owner, string $id, int $revision, string $keep): void
     {
+        $row = $this->load($owner, $id);
+
+        if ($row === null || $id === $keep) {
+            throw new AutosaveException('draft_not_found', 'The draft was not found.');
+        }
+
         $query = $this->db->createQuery()
             ->delete($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('draft_id') . ' = :draft')
+            ->where($this->db->quoteName('client_revision') . ' = :revision')
             ->bind(':owner', $owner, ParameterType::INTEGER)
-            ->bind(':draft', $id);
+            ->bind(':draft', $id)
+            ->bind(':revision', $revision, ParameterType::INTEGER);
         $this->db->setQuery($query)->execute();
 
         if ($this->db->getAffectedRows() !== 1) {
-            throw new AutosaveException('draft_not_found', 'The draft was not found.');
+            if ($this->load($owner, $id) === null) {
+                throw new AutosaveException('draft_not_found', 'The draft was not found.');
+            }
+
+            throw new AutosaveException('draft_changed', 'The draft has changed since it was read.');
         }
+
+        if ($row['payload_digest'] === null) {
+            return;
+        }
+
+        // The deleted draft was read with the revision it had, so these are its values.
+        $query = $this->sameItem($row)
+            ->delete($this->db->quoteName('#__autosave_drafts'))
+            ->where($this->db->quoteName('saved') . ' = 0')
+            ->where($this->db->quoteName('payload_digest') . ' = :digest')
+            ->where($this->db->quoteName('draft_id') . ' <> :keep')
+            ->bind(':digest', $row['payload_digest'])
+            ->bind(':keep', $keep);
+        $this->db->setQuery($query)->execute();
     }
 
     /**
-     * Delete the owner's other drafts of the same item that keep the same values, the owner's oldest drafts with
-     * values above the limit, and the owner's expired drafts.
+     * Delete the owner's oldest drafts with values above the limit, and the owner's expired drafts.
      *
      * Drafts without values, e.g. of forms that are open but unchanged, do not count against the limit, so opening
-     * forms never removes unsaved work. They are deleted when they expire.
+     * forms never removes unsaved work. They are deleted when they expire. Drafts with the same values as the draft
+     * just written are kept: find() lists them once, and each can be the draft of a form that is still open.
      *
      * @param   array  $row  The draft after the write, as preserve() returns it.
      *
@@ -344,22 +387,8 @@ final class DraftStore
     public function prune(array $row): bool
     {
         $deleted = false;
-
-        if ($row['payload'] !== null) {
-            // The draft just written is the newest copy, so the list of drafts offers these values once.
-            $query = $this->sameItem($row)
-                ->delete($this->db->quoteName('#__autosave_drafts'))
-                ->where($this->db->quoteName('saved') . ' = 0')
-                ->where($this->db->quoteName('payload_digest') . ' = :digest')
-                ->where($this->db->quoteName('draft_id') . ' <> :draft')
-                ->bind(':digest', $row['payload_digest'])
-                ->bind(':draft', $row['draft_id']);
-            $this->db->setQuery($query)->execute();
-            $deleted = $this->db->getAffectedRows() > 0;
-        }
-
-        $owner = (int) $row['owner_id'];
-        $query = $this->db->createQuery()
+        $owner   = (int) $row['owner_id'];
+        $query   = $this->db->createQuery()
             ->select($this->db->quoteName('draft_id'))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')

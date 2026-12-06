@@ -75,6 +75,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         'target_not_found'        => 404,
         'base_revision_conflict'  => 409,
         'checkout_conflict'       => 409,
+        'draft_changed'           => 409,
         'draft_retired'           => 409,
         'revision_conflict'       => 409,
         'scope_conflict'          => 409,

@@ -89,30 +89,32 @@ final class DraftService
     public function execute(string $operation, array $request, User $user, Date $now): array
     {
         $keys = match ($operation) {
-            'preserve'                   => ['draft_id', 'client_revision', 'payload'],
-            'read'                       => ['draft_id', 'source_id'],
-            'detect', 'discard', 'close' => ['draft_id'],
-            default                      => throw new \InvalidArgumentException('Unsupported draft operation.'),
+            'preserve'        => ['draft_id', 'client_revision', 'payload'],
+            'read'            => ['draft_id', 'source_id'],
+            'discard'         => ['draft_id', 'source_id', 'client_revision'],
+            'detect', 'close' => ['draft_id'],
+            default           => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
 
-        // Detection may name the drafts that the browser tab of a new form kept, e.g. before a reload, and the values
-        // that the form shows.
-        $optional = $operation === 'detect' ? ['kept_ids' => true, 'payload' => true] : [];
-        $kept     = $request['kept_ids'] ?? [];
+        // Detection may send the values that the form shows.
+        $optional = $operation === 'detect' ? ['payload' => true] : [];
 
         if (
             array_diff_key(array_flip($keys), $request) || array_diff_key($request, array_flip($keys), $optional)
             || !\is_string($request['draft_id']) || !\is_string($request['source_id'] ?? '')
-            || !\is_array($kept) || !array_is_list($kept) || \count($kept) > DraftStore::MAX_OWNER_ROWS
-            || \count(array_filter($kept, 'is_string')) !== \count($kept)
         ) {
             throw new \InvalidArgumentException('Invalid draft request.');
         }
 
         $owner = (int) $user->id;
 
+        // A form discards a draft as it read or listed it, never the newer work of a form that is still open.
         if ($operation === 'discard') {
-            $this->store->discard($owner, $request['draft_id']);
+            if (!\is_int($request['client_revision']) || $request['client_revision'] < 0) {
+                throw new \InvalidArgumentException('Invalid draft revision.');
+            }
+
+            $this->store->discard($owner, $request['source_id'], $request['client_revision'], $request['draft_id']);
 
             return [];
         }
@@ -143,24 +145,17 @@ final class DraftService
             $payload = $request['payload'] === null ? null : DraftPayload::normalize($request['payload'], $draft['excluded_fields']);
             $row     = $this->store->preserve($draft, $request['client_revision'], $payload, $now);
 
-            // The autosave can remove drafts that the form offers, e.g. a draft with the values just autosaved.
+            // The autosave can remove drafts that the form offers, e.g. the oldest drafts above the limit.
             return ['modified' => $row['modified'], 'pruned' => $this->store->prune($row)];
         }
 
         if ($operation === 'detect') {
             // A draft with the values that the form shows holds nothing to restore, e.g. after a reload of a form that
-            // shows the values of its session, as an edit form does until it is saved or closed.
+            // shows the values of its session, as an edit form does until it is saved or closed. The form of a new item
+            // offers the unsaved drafts of new items where it belongs, e.g. of a form that was closed or of a browser that
+            // stopped, as the form of a saved item offers the unsaved drafts of that item.
             $shown      = isset($request['payload']) ? DraftPayload::normalize($request['payload'], $draft['excluded_fields']) : null;
             $candidates = $this->store->find($draft, $now, $shown);
-
-            // A new form starts fresh. Only the drafts that the same browser tab kept, e.g. before a reload, are offered:
-            // each page of the tab kept its own work, so none of them is left out.
-            if ($draft['target_id'] === null) {
-                $candidates = array_values(array_filter(
-                    $candidates,
-                    static fn (array $candidate): bool => \in_array($candidate['draft_id'], $kept, true)
-                ));
-            }
 
             foreach ($candidates as &$candidate) {
                 $candidate['conflict'] = $candidate['baseline_revision'] !== $current['revision'];
@@ -179,10 +174,12 @@ final class DraftService
             throw new AutosaveException('scope_conflict', 'The draft does not belong to this form.');
         }
 
-        // Only the owner's own draft values are returned, never values of the saved item.
+        // Only the owner's own draft values are returned, never values of the saved item. The revision names these
+        // values when the draft is discarded after its restore.
         return [
-            'payload'  => DraftPayload::normalize($source['payload'], $draft['excluded_fields']),
-            'conflict' => $source['baseline_revision'] !== $current['revision'],
+            'payload'         => DraftPayload::normalize($source['payload'], $draft['excluded_fields']),
+            'client_revision' => $source['client_revision'],
+            'conflict'        => $source['baseline_revision'] !== $current['revision'],
         ];
     }
 

@@ -41,6 +41,7 @@ const ERRORS = {
   target_not_found: 'EXPIRED',
   draft_expired: 'EXPIRED',
   draft_retired: 'EXPIRED',
+  draft_changed: 'CHANGED',
   payload_too_large: 'SIZE',
 };
 
@@ -66,7 +67,8 @@ export const errorMessage = (code, fallback = 'TRANSPORT') => Joomla.Text._(`PLG
  *                                          and expiresLabel. The labels are dates formatted by Joomla,
  *                                          as in the Versions list.
  * @param {Object}        options.actions   Promises: compare(id) resolves to the comparison to show,
- *                                          restore(id), discard(id).
+ *                                          restore(id), discard(id), and refresh() that offers the drafts
+ *                                          again after one changed.
  * @param {Function}      options.onChange  Called with the remaining drafts when drafts were removed.
  * @param {Function}      options.onClose   Called when the dialog closes.
  *
@@ -165,25 +167,9 @@ export function openDrafts({
     }
   };
 
-  // A message in the dialog is an alert as the list layouts show one, e.g. for no matching results: the system message
-  // container is on the page, behind the dialog. The icon is hidden from screen readers, which read the type instead.
+  // A message in the dialog is shown as the Versions dialog shows one, in the message container of the dialog.
   const show = (type, text) => {
-    const [variant, icon, name] = {
-      message: ['success', 'icon-check', 'MESSAGE'],
-      warning: ['warning', 'icon-exclamation-triangle', 'WARNING'],
-      error: ['danger', 'icon-exclamation-circle', 'ERROR'],
-    }[type];
-    const alert = ui.ownerDocument.createElement('div');
-    const mark = ui.ownerDocument.createElement('span');
-    const hidden = ui.ownerDocument.createElement('span');
-
-    alert.className = `alert alert-${variant}`;
-    mark.className = icon;
-    mark.setAttribute('aria-hidden', 'true');
-    hidden.className = 'visually-hidden';
-    hidden.textContent = Joomla.Text._(name);
-    alert.append(mark, hidden, ` ${text}`);
-    messages.replaceChildren(alert);
+    Joomla.renderMessages({ [type]: [text] }, messages);
   };
 
   const notify = (type, key) => {
@@ -248,7 +234,7 @@ export function openDrafts({
       return;
     }
 
-    messages.replaceChildren();
+    Joomla.removeMessages(messages);
 
     // As in Versions, these actions take one entry.
     if (action !== 'discard' && ids.length !== 1) {
@@ -265,6 +251,8 @@ export function openDrafts({
     content.setAttribute('aria-busy', 'true');
 
     const gone = [];
+    // The entry of the action that runs, e.g. of the discard that failed.
+    let current = ids[0];
 
     try {
       if (action === 'compare') {
@@ -283,7 +271,11 @@ export function openDrafts({
           return;
         }
 
-        await ids.reduce((previous, id) => previous.then(() => actions.discard(id)).then(() => gone.push(id)), Promise.resolve());
+        await ids.reduce((previous, id) => previous.then(() => {
+          current = id;
+
+          return actions.discard(id);
+        }).then(() => gone.push(id)), Promise.resolve());
 
         if (remaining.length > gone.length) {
           notify('message', 'PLG_SYSTEM_AUTOSAVE_DISCARDED');
@@ -296,8 +288,14 @@ export function openDrafts({
     } catch (error) {
       if (error.name !== 'AbortError' && !closed) {
         if (error.code === 'draft_not_found' || error.code === 'draft_expired') {
-          gone.push(ids[0]);
+          gone.push(current);
           notify('warning', 'PLG_SYSTEM_AUTOSAVE_DIALOG_UNAVAILABLE');
+        } else if (error.code === 'draft_changed') {
+          // The draft was autosaved again since it was listed, e.g. in a form that is still open in another tab: it is
+          // offered again on the page, as it is now.
+          dialog.close();
+          Joomla.renderMessages({ warning: [errorMessage(error.code)] }, undefined, true);
+          actions.refresh?.();
         } else {
           show('error', errorMessage(error.code));
         }

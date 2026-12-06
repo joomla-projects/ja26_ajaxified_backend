@@ -53,6 +53,8 @@ final class DraftProvider
      *
      * @param   string                   $context      The draft context, e.g. com_content.article.
      * @param   string[]                 $scope        The request variables that tell where a new item belongs, e.g. extension.
+     * @param   string[]                 $exclude      The fields that the edit layout does not show from the form data,
+     *                                                 e.g. params.hideitems.
      * @param   MVCFactoryInterface      $factory      The MVC factory of the component.
      * @param   CMSApplicationInterface  $application  The administrator application.
      *
@@ -61,6 +63,7 @@ final class DraftProvider
     public function __construct(
         private readonly string $context,
         private readonly array $scope,
+        private readonly array $exclude,
         private readonly MVCFactoryInterface $factory,
         private readonly CMSApplicationInterface $application
     ) {
@@ -93,15 +96,47 @@ final class DraftProvider
             throw new AutosaveException('unsupported_context', 'The context does not keep drafts.');
         }
 
-        $scope = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
+        $scope   = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
+        $exclude = array_values(array_filter((array) ($contexts[$context]['exclude'] ?? []), 'is_string'));
 
-        return new self($context, $scope, $component->getMVCFactory(), $application);
+        return new self($context, $scope, $exclude, $component->getMVCFactory(), $application);
+    }
+
+    /**
+     * Get the names of the fields whose values a draft never stores: the password and file fields of the form, and
+     * the fields that the edit layout of the context does not show from the form data, so a restore could not show
+     * them again.
+     *
+     * @param   Form  $form  The prepared edit form.
+     *
+     * @return  string[]  The submitted names, e.g. jform[params][hideitems].
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function excludedNames(Form $form): array
+    {
+        $control = $form->getFormControl();
+        $names   = DraftPayload::excludedNames($form);
+
+        // A field is named as Form names it, with its group, e.g. params.hideitems.
+        foreach ($this->exclude as $field) {
+            $parts = explode('.', $field);
+            $name  = $control === '' ? array_shift($parts) : $control . '[' . array_shift($parts) . ']';
+
+            foreach ($parts as $part) {
+                $name .= '[' . $part . ']';
+            }
+
+            $names[] = $name;
+        }
+
+        return array_values(array_unique($names));
     }
 
     /**
      * Describe the saved item of a form that is displayed for editing and check the user's access to it.
      *
-     * A draft stores the whole form, except password and file fields.
+     * A draft stores the whole form, except the fields that excludedNames() returns.
      *
      * @param   Form    $form  The prepared edit form.
      * @param   object  $item  The form data, holding the ID of a saved item.

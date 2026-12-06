@@ -59,7 +59,7 @@ export default class DraftRuntime {
     // Whether the server may keep values of this form: an autosave was sent, and no undo was acknowledged since.
     this.mayHaveDraft = false;
     this.lastPreserved = null;
-    // Whether the last autosave removed other drafts, e.g. a draft with the same values, which the form may offer.
+    // Whether the last autosave removed other drafts, e.g. the oldest drafts above the limit, which the form may offer.
     this.pruned = false;
     this.submitting = false;
     this.hidden = false;
@@ -288,13 +288,7 @@ export default class DraftRuntime {
     }
     try {
       // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
-      // The form of a new item offers only the drafts that this browser tab kept.
-      const kept = this.configuration.keptDrafts || [];
-      const result = await this.request('detect', {
-        draft_id: this.configuration.draftId,
-        payload: this.capture(),
-        ...(kept.length ? { kept_ids: kept } : {}),
-      });
+      const result = await this.request('detect', { draft_id: this.configuration.draftId, payload: this.capture() });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {
         this.blocked = true;
@@ -315,9 +309,15 @@ export default class DraftRuntime {
     return this.request('read', { draft_id: this.configuration.draftId, source_id: sourceId });
   }
 
-  async discard(id) {
+  /**
+   * Discard a draft as it was read or listed. A draft that changed since is kept, with the error draft_changed.
+   *
+   * @param {string} id        The draft.
+   * @param {number} revision  The revision of the draft that was read or listed.
+   */
+  async discard(id, revision) {
     try {
-      await this.request('discard', { draft_id: id });
+      await this.request('discard', { draft_id: this.configuration.draftId, source_id: id, client_revision: revision });
     } catch (error) {
       // Missing and foreign IDs have the same response, and a draft that is not stored needs no removal.
       if (error.code !== 'draft_not_found') throw error;

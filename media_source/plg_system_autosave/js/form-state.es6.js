@@ -83,17 +83,34 @@ export function isPassword(element) {
 }
 
 /**
+ * Get a test for the names of fields that a draft never stores, as the server excludes them: a name also excludes
+ * the values submitted below it, and its [] matches any subform row.
+ *
+ * @param {string[]} names  The excluded names, e.g. jform[params][hideitems].
+ *
+ * @returns {Function} Whether a submitted name is excluded.
+ */
+export function excludedBy(names) {
+  if (!names.length) return () => false;
+  const patterns = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\\[\\]', '\\[[^\\[\\]]*\\]'));
+  const pattern = new RegExp(`^(?:${patterns.join('|')})(?:\\[|$)`);
+  return (name) => pattern.test(name);
+}
+
+/**
  * Read the jform values of a form as the name and value pairs the browser submits.
  *
  * Disabled controls and files are not part of a submitted form, so they are not read. Passwords are never part of
- * a draft, so they are not read either.
+ * a draft, so they are not read either, nor the fields that the draft excludes, e.g. those that the edit layout does
+ * not show from the form data.
  *
- * @param {HTMLFormElement} form     The edit form.
- * @param {Object}          editors  The Joomla editor API.
+ * @param {HTMLFormElement} form      The edit form.
+ * @param {Object}          editors   The Joomla editor API.
+ * @param {Function}        excluded  Whether a submitted name is excluded, as excludedBy() returns it.
  *
  * @returns {Array<Array<string>>}
  */
-export function capture(form, editors) {
+export function capture(form, editors, excluded = () => false) {
   const contents = editorContents(form, editors);
   const pairs = [];
   const data = new FormData(form);
@@ -101,7 +118,7 @@ export function capture(form, editors) {
   Array.from(form.elements).filter(isPassword).forEach((element) => data.delete(element.name));
 
   data.forEach((value, name) => {
-    if (typeof value !== 'string' || !name.startsWith('jform[')) {
+    if (typeof value !== 'string' || !name.startsWith('jform[') || excluded(name)) {
       return;
     }
 

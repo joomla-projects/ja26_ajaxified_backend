@@ -37,7 +37,6 @@ class UsersComponent extends MVCComponent implements BootableExtensionInterface,
     use RouterServiceTrait;
     use HTMLRegistryAwareTrait;
 
-
     /**
      * Returns the contexts whose edit forms keep drafts.
      *
@@ -49,10 +48,10 @@ class UsersComponent extends MVCComponent implements BootableExtensionInterface,
     {
         return [
             'com_users.group' => [],
-            'com_users.level' => [],
             'com_users.note'  => ['scope' => ['u_id']],
         ];
     }
+
     /**
      * Booting the extension. This is the function to set up the environment of the extension like
      * registering new class loaders, etc.

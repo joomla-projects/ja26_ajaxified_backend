@@ -40,7 +40,8 @@ class TemplatesComponent extends MVCComponent implements BootableExtensionInterf
     public function getAutosaveContexts(): array
     {
         return [
-            'com_templates.style' => [],
+            // The menu assignment is shown as saved, not from the form data.
+            'com_templates.style' => ['exclude' => ['assigned']],
         ];
     }
 

@@ -25,12 +25,17 @@ interface AutosaveServiceInterface
      *
      * The context names the component and the view, model and controller of its edit form,
      * e.g. com_content.article. The options are:
-     * - scope:  The request variables that tell where a new item belongs, as the controller
-     *           appends them to the edit URL, e.g. ['workflow_id', 'extension'] for a transition.
+     * - scope:    The request variables that tell where a new item belongs, as the controller
+     *             appends them to the edit URL, e.g. ['workflow_id', 'extension'] for a transition.
+     * - exclude:  The fields that the edit layout does not show from the form data, named with
+     *             their group as Form names them, e.g. ['params.hideitems']. A draft never stores
+     *             them, as a restore could not show them again.
      *
-     * The model of the context saves the item to a table, as AdminModel does.
+     * The model of the context saves the item to a table, as AdminModel does. A restore shows a
+     * draft through the reload task of the controller, as Joomla shows the form again after a
+     * failed save, so the edit layout must show every other field from the form data.
      *
-     * @return  array<string, array{scope?: string[]}>
+     * @return  array<string, array{scope?: string[], exclude?: string[]}>
      *
      * @since   __DEPLOY_VERSION__
      */

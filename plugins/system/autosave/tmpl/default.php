@@ -99,8 +99,10 @@ $detailToolbar->basicButton('draft-restore-shown', 'PLG_SYSTEM_AUTOSAVE_ACTION_R
     <?php /* The dialog is laid out as the Versions dialog page: a toolbar above a list with checkboxes. */ ?>
     <template data-draft-dialog-template>
         <div class="contentpane" data-draft-dialog>
-            <?php /* As on the Versions page, messages show above the toolbar, as alerts; the system message container is on the page. */ ?>
-            <div aria-live="polite" data-draft-dialog-messages></div>
+            <?php /* The message container of the Versions page, above the toolbar. The page's own container is behind the
+                     dialog, which is destroyed on close; while it is open, document.getElementById() still finds the page's
+                     container first. */ ?>
+            <div id="system-message-container" aria-live="polite" data-draft-dialog-messages></div>
             <div class="container-popup">
                 <div class="subhead noshadow mb-3" data-draft-list-toolbar>
                     <?php echo $listToolbar->render(); ?>

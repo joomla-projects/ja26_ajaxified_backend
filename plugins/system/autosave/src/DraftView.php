@@ -78,6 +78,7 @@ final class DraftView
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_ACCESS',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_AUTH',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_BASE',
+        'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_CHANGED',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_CHECKOUT',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_EXPIRED',
         'PLG_SYSTEM_AUTOSAVE_DRAFT_ERROR_OFFLINE',
@@ -153,16 +154,18 @@ final class DraftView
         ];
 
         try {
-            $descriptor = DraftProvider::resolve($application, $context)->describe($form, $item, $user);
+            $provider   = DraftProvider::resolve($application, $context);
+            $descriptor = $provider->describe($form, $item, $user);
 
-            // The whole form is stored; the draft keeps only the names of the fields that are never stored.
-            $descriptor['excluded_fields'] = DraftPayload::excludedNames($form);
+            // The whole form is stored; the draft keeps only the names of the fields that are never stored. The form
+            // leaves these out too, so a change of them alone is not autosaved and not compared.
+            $descriptor['excluded_fields'] = $provider->excludedNames($form);
             $draft                         = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
             $configuration                 = [
                 'available' => true,
                 'draftId'   => $draft['draft_id'],
                 'context'   => $descriptor['context'],
-                'creating'  => $descriptor['target'] === null,
+                'excluded'  => $descriptor['excluded_fields'],
                 'endpoint'  => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
             ] + $configuration;
         } catch (AutosaveException $exception) {
