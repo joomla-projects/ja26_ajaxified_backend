@@ -165,11 +165,32 @@ export function openDrafts({
     }
   };
 
+  // A message in the dialog is an alert as the list layouts show one, e.g. for no matching results: the system message
+  // container is on the page, behind the dialog. The icon is hidden from screen readers, which read the type instead.
+  const show = (type, text) => {
+    const [variant, icon, name] = {
+      message: ['success', 'icon-check', 'MESSAGE'],
+      warning: ['warning', 'icon-exclamation-triangle', 'WARNING'],
+      error: ['danger', 'icon-exclamation-circle', 'ERROR'],
+    }[type];
+    const alert = ui.ownerDocument.createElement('div');
+    const mark = ui.ownerDocument.createElement('span');
+    const hidden = ui.ownerDocument.createElement('span');
+
+    alert.className = `alert alert-${variant}`;
+    mark.className = icon;
+    mark.setAttribute('aria-hidden', 'true');
+    hidden.className = 'visually-hidden';
+    hidden.textContent = Joomla.Text._(name);
+    alert.append(mark, hidden, ` ${text}`);
+    messages.replaceChildren(alert);
+  };
+
   const notify = (type, key) => {
     const text = key ? Joomla.Text._(key) : '';
 
     if (text) {
-      Joomla.renderMessages({ [type]: [text] }, messages);
+      show(type, text);
     }
   };
 
@@ -227,7 +248,7 @@ export function openDrafts({
       return;
     }
 
-    Joomla.removeMessages(messages);
+    messages.replaceChildren();
 
     // As in Versions, these actions take one entry.
     if (action !== 'discard' && ids.length !== 1) {
@@ -278,7 +299,7 @@ export function openDrafts({
           gone.push(ids[0]);
           notify('warning', 'PLG_SYSTEM_AUTOSAVE_DIALOG_UNAVAILABLE');
         } else {
-          Joomla.renderMessages({ error: [errorMessage(error.code)] }, messages);
+          show('error', errorMessage(error.code));
         }
       }
     } finally {

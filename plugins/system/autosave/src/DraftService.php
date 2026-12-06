@@ -11,7 +11,6 @@
 namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Application\CMSApplicationInterface;
-use Joomla\CMS\Application\CMSWebApplicationInterface;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\User\User;
 use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
@@ -28,31 +27,6 @@ use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 final class DraftService
 {
     /**
-     * The user state that keeps the drafts of shown forms until they keep values, like FormController keeps
-     * the IDs of the items that are open for editing.
-     *
-     * @var    string
-     * @since  __DEPLOY_VERSION__
-     */
-    public const PENDING = 'plg_system_autosave.pending';
-
-    /**
-     * The fields of a draft that the user state keeps.
-     *
-     * @var    string[]
-     * @since  __DEPLOY_VERSION__
-     */
-    private const PENDING_FIELDS = ['draft_id', 'owner_id', 'context', 'target_id', 'scope', 'excluded_fields', 'baseline_revision', 'created'];
-
-    /**
-     * How long the user state keeps the draft of a shown form, in seconds.
-     *
-     * @var    integer
-     * @since  __DEPLOY_VERSION__
-     */
-    private const PENDING_TTL = 86400;
-
-    /**
      * Constructor.
      *
      * @param   CMSApplicationInterface  $application  The administrator application, whose components declare the contexts.
@@ -67,8 +41,8 @@ final class DraftService
     /**
      * Open a draft for a prepared form.
      *
-     * Nothing is stored yet: the draft is kept in the user state of the session and stored when the form first
-     * keeps values, so a form that is only viewed leaves no draft.
+     * The draft is stored without values, as FormController checks out the item when it opens the form. It is
+     * offered once the form keeps values.
      *
      * @param   User   $user        The owner of the draft.
      * @param   array  $descriptor  The description of the saved item, as the provider gives it.
@@ -80,21 +54,7 @@ final class DraftService
      */
     public function open(User $user, array $descriptor, Date $now): array
     {
-        $draft       = $this->store->prepare((int) $user->id, $descriptor, $now);
-        $application = $this->application;
-
-        if ($application instanceof CMSWebApplicationInterface) {
-            $cutoff  = (new Date('@' . ($now->getTimestamp() - self::PENDING_TTL), 'UTC'))->toSql();
-            $pending = array_filter(
-                $this->pendingDrafts($application->getUserState(self::PENDING)),
-                static fn (array $kept): bool => $kept['owner_id'] === $draft['owner_id'] && $kept['created'] > $cutoff
-            );
-
-            $pending[$draft['draft_id']] = $draft;
-            $application->setUserState(self::PENDING, \array_slice($pending, -DraftStore::MAX_OWNER_ROWS, null, true));
-        }
-
-        return $draft;
+        return $this->store->open((int) $user->id, $descriptor, $now);
     }
 
     /**
@@ -118,7 +78,6 @@ final class DraftService
      * @param   array   $request    The decoded request.
      * @param   User    $user       The current user.
      * @param   Date    $now        The current time.
-     * @param   mixed   $pending    The drafts that the user state keeps, read before the request closed the session.
      *
      * @return  array
      *
@@ -127,7 +86,7 @@ final class DraftService
      *
      * @since  __DEPLOY_VERSION__
      */
-    public function execute(string $operation, array $request, User $user, Date $now, mixed $pending): array
+    public function execute(string $operation, array $request, User $user, Date $now): array
     {
         $keys = match ($operation) {
             'preserve'                   => ['draft_id', 'client_revision', 'payload'],
@@ -136,13 +95,16 @@ final class DraftService
             default                      => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
 
-        // Detection may name the draft that the browser tab of a new form kept before a reload, and the values that
-        // the form shows.
-        $optional = $operation === 'detect' ? ['source_id' => true, 'payload' => true] : [];
+        // Detection may name the drafts that the browser tab of a new form kept, e.g. before a reload, and the values
+        // that the form shows.
+        $optional = $operation === 'detect' ? ['kept_ids' => true, 'payload' => true] : [];
+        $kept     = $request['kept_ids'] ?? [];
 
         if (
             array_diff_key(array_flip($keys), $request) || array_diff_key($request, array_flip($keys), $optional)
             || !\is_string($request['draft_id']) || !\is_string($request['source_id'] ?? '')
+            || !\is_array($kept) || !array_is_list($kept) || \count($kept) > DraftStore::MAX_OWNER_ROWS
+            || \count(array_filter($kept, 'is_string')) !== \count($kept)
         ) {
             throw new \InvalidArgumentException('Invalid draft request.');
         }
@@ -155,16 +117,16 @@ final class DraftService
             return [];
         }
 
+        $draft = $this->store->read($owner, $request['draft_id'], $now);
+
         // A form that continues the draft of its previous page, e.g. after the reload task, closes that draft as a
-        // save does. An autosave that the page sent before it was left and that arrives later is then refused, where
-        // it would store a deleted draft again. A draft that the page kept in the session is closed too.
+        // save does. An autosave that the page sent before it was left and that arrives later is then refused.
         if ($operation === 'close') {
-            $this->store->close($this->getDraft($owner, $request['draft_id'], $now, $pending), $now);
+            $this->store->close($draft, $now);
 
             return [];
         }
 
-        $draft   = $this->getDraft($owner, $request['draft_id'], $now, $pending);
         $current = DraftProvider::resolve($this->application, $draft['context'])->read($draft, $user);
 
         if ($operation === 'preserve') {
@@ -191,11 +153,12 @@ final class DraftService
             $shown      = isset($request['payload']) ? DraftPayload::normalize($request['payload'], $draft['excluded_fields']) : null;
             $candidates = $this->store->find($draft, $now, $shown);
 
-            // A new form starts fresh. Only the draft that the same browser tab kept, e.g. before a reload, is offered.
+            // A new form starts fresh. Only the drafts that the same browser tab kept, e.g. before a reload, are offered:
+            // each page of the tab kept its own work, so none of them is left out.
             if ($draft['target_id'] === null) {
                 $candidates = array_values(array_filter(
                     $candidates,
-                    static fn (array $candidate): bool => $candidate['draft_id'] === ($request['source_id'] ?? null)
+                    static fn (array $candidate): bool => \in_array($candidate['draft_id'], $kept, true)
                 ));
             }
 
@@ -248,11 +211,8 @@ final class DraftService
             return;
         }
 
-        $owner   = (int) $application->getIdentity()->id;
-        $pending = $application instanceof CMSWebApplicationInterface ? $application->getUserState(self::PENDING) : null;
-
         try {
-            $draft = $this->getDraft($owner, $id, $now, $pending);
+            $draft = $this->store->read((int) $application->getIdentity()->id, $id, $now);
         } catch (AutosaveException) {
             // A draft that is gone or expired needs no closing.
             return;
@@ -262,56 +222,5 @@ final class DraftService
         if ($draft['context'] === $context && $draft['target_id'] === $target) {
             $this->store->close($draft, $now);
         }
-    }
-
-    /**
-     * Get a stored draft, or the draft that a shown form keeps in the user state until it keeps values.
-     *
-     * @param   integer  $owner    The user ID of the owner.
-     * @param   string   $id       The draft ID.
-     * @param   Date     $now      The current time.
-     * @param   mixed    $pending  The drafts that the user state keeps, if any.
-     *
-     * @return  array  The draft.
-     *
-     * @throws  AutosaveException  When the owner has no such draft or it has expired.
-     *
-     * @since   __DEPLOY_VERSION__
-     */
-    private function getDraft(int $owner, string $id, Date $now, mixed $pending): array
-    {
-        try {
-            $draft = $this->store->read($owner, $id, $now);
-        } catch (AutosaveException $exception) {
-            $draft = $exception->getErrorCode() === 'draft_not_found' ? $this->pendingDrafts($pending)[$id] ?? null : null;
-
-            if ($draft === null || $draft['owner_id'] !== $owner) {
-                throw $exception;
-            }
-        }
-
-        return $draft;
-    }
-
-    /**
-     * Read the drafts kept in the user state, which the session may return as objects.
-     *
-     * @param   mixed  $value  The value of the user state.
-     *
-     * @return  array  The drafts, by draft ID.
-     *
-     * @since   __DEPLOY_VERSION__
-     */
-    private function pendingDrafts(mixed $value): array
-    {
-        $drafts = [];
-
-        foreach ((array) json_decode(json_encode($value ?? []), true) as $id => $draft) {
-            if (\is_array($draft) && array_keys($draft) === self::PENDING_FIELDS && $draft['draft_id'] === $id && \is_int($draft['owner_id'])) {
-                $drafts[$id] = $draft;
-            }
-        }
-
-        return $drafts;
     }
 }

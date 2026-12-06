@@ -62,6 +62,34 @@ describe('Test that the autosave system plugin', () => {
       .then((rows) => expect(Number(rows[0].total)).to.equal(0));
   });
 
+  it('offers every unsaved draft of a new article that the browser tab kept', () => {
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    // The tab starts without drafts of earlier tests.
+    cy.window().then((win) => win.sessionStorage.removeItem('plg_system_autosave.creation'));
+    cy.get('#jform_alias').type('autosave-kept-first');
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // The reloaded tab offers that draft. The user works on in the empty form instead of restoring it.
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+    cy.get('#jform_metadesc').clear({ force: true }).type('Kept second', { force: true });
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // Each page kept its own work, so both drafts are offered, newest first.
+    cy.reload();
+    rememberDraft();
+    cy.wait('@detectDraft').then(({ request, response }) => {
+      expect(request.body.kept_ids).to.deep.equal([draftIds[0], draftIds[1]]);
+      expect(response.body.data.candidates.map((candidate) => candidate.draft_id)).to.deep.equal([draftIds[1], draftIds[0]]);
+    });
+    cy.get('[data-draft-alert] [data-draft-alert-message="several"]').should('be.visible');
+    // A new form opened again starts fresh.
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 0);
+  });
+
   it('can restore a draft of the whole form, and Save closes it', () => {
     cy.db_createArticle({ title: 'Autosave fixture', introtext: '<p>Saved body</p>' }).then((article) => {
       const edit = `/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`;
@@ -105,8 +133,9 @@ describe('Test that the autosave system plugin', () => {
       cy.checkForSystemMessage('Article saved.');
       versions().should('equal', 1);
       cy.task('queryDB', `SELECT metadesc FROM #__content WHERE id = ${article.id}`).its('0.metadesc').should('equal', 'Unsaved meta description');
-      // Save closes the draft of the saved form, so the article is opened again without an offer.
-      cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0`))
+      // Save closes the draft of the saved form, so the article is opened again without an offer. The reloaded page
+      // that only showed the form has a draft without values.
+      cy.then(() => cy.task('queryDB', `SELECT COUNT(*) AS total FROM #__autosave_drafts WHERE target_id = '${article.id}' AND saved = 0 AND payload IS NOT NULL`))
         .then((rows) => expect(Number(rows[0].total)).to.equal(0));
       cy.visit(edit);
       rememberDraft();

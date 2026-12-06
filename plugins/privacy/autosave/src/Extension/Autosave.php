@@ -62,10 +62,12 @@ final class Autosave extends PrivacyPlugin implements SubscriberInterface
         $domain = $this->createDomain('autosave_drafts', 'joomla_autosave_drafts_data');
         $db     = $this->getDatabase();
 
+        // Only drafts with values hold data of the user. A form that is open, but unchanged, has a draft without values.
         $query = $db->createQuery()
             ->select($db->quoteName(['draft_id', 'context', 'target_id', 'payload', 'created', 'modified', 'expires']))
             ->from($db->quoteName('#__autosave_drafts'))
             ->where($db->quoteName('owner_id') . ' = :id')
+            ->where($db->quoteName('payload') . ' IS NOT NULL')
             ->order($db->quoteName('modified') . ' ASC')
             ->bind(':id', $user->id, ParameterType::INTEGER);
 

@@ -12,7 +12,6 @@ namespace Joomla\Plugin\System\Autosave;
 
 use Joomla\CMS\Date\Date;
 use Joomla\Database\DatabaseInterface;
-use Joomla\Database\Exception\ExecutionFailureException;
 use Joomla\Database\ParameterType;
 use Joomla\Database\QueryInterface;
 use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
@@ -90,9 +89,11 @@ final class DraftStore
     }
 
     /**
-     * Describe the draft of a form that is shown, without storing it yet.
+     * Store the draft of a form that is shown, without values.
      *
-     * The draft is stored by preserve() when the form first keeps values, so a form that is only viewed leaves no row.
+     * Every form stores its own draft when it opens, as FormController checks out the item that it opens for editing,
+     * so forms that open at the same time cannot overwrite each other's drafts. A draft without values is never
+     * offered, and prune() deletes such drafts first.
      *
      * @param   integer  $owner       The user ID of the owner.
      * @param   array    $descriptor  The description of the saved item.
@@ -104,13 +105,13 @@ final class DraftStore
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function prepare(int $owner, array $descriptor, Date $now): array
+    public function open(int $owner, array $descriptor, Date $now): array
     {
         if ($owner <= 0) {
             throw new AutosaveException('forbidden', 'Draft storage requires an existing owner.');
         }
 
-        return [
+        $draft = [
             'draft_id'          => bin2hex(random_bytes(16)),
             'owner_id'          => $owner,
             'context'           => $descriptor['context'],
@@ -120,6 +121,19 @@ final class DraftStore
             'baseline_revision' => $descriptor['revision'],
             'created'           => $now->toSql(),
         ];
+
+        $row = (object) ([
+            'scope'           => json_encode($draft['scope'], JSON_THROW_ON_ERROR),
+            'excluded_fields' => json_encode($draft['excluded_fields'], JSON_THROW_ON_ERROR),
+            'client_revision' => 0,
+            'saved'           => 0,
+            'modified'        => $draft['created'],
+            'expires'         => $this->deadline($now, self::IDLE_TTL),
+        ] + $draft);
+
+        $this->db->insertObject('#__autosave_drafts', $row);
+
+        return $draft;
     }
 
     /**
@@ -179,7 +193,7 @@ final class DraftStore
             ->bind(':draft', $draft['draft_id']);
 
         if ($shown !== null) {
-            $digest = hash('sha256', self::encode($shown));
+            $digest = self::digest($shown);
             $query->where($this->db->quoteName('payload_digest') . ' <> :digest')
                 ->bind(':digest', $digest);
         }
@@ -188,13 +202,13 @@ final class DraftStore
     }
 
     /**
-     * Store a newer revision of a draft's values, storing the draft first if its form has not kept values yet.
+     * Store a newer revision of a draft's values.
      *
-     * A form whose edits are undone stores a revision without values instead of deleting its draft. The draft is then
-     * offered no more, and an earlier revision that arrives later, e.g. a request of a page that was left, is refused
-     * by its revision. A deleted draft would be stored again by it.
+     * A form whose edits are undone stores a revision without values. The draft is then offered no more, and an
+     * earlier revision that arrives later, e.g. a request of a page that was left, is refused by its revision. A
+     * draft that is gone, e.g. discarded, is not stored again.
      *
-     * @param   array    $draft     The draft, as prepare() or read() returns it.
+     * @param   array    $draft     The draft, as read() returns it.
      * @param   integer  $revision  The revision that the browser numbered these values with.
      * @param   ?array   $payload   The form values, or null when the user has undone all edits.
      * @param   Date     $now       The current time.
@@ -222,50 +236,42 @@ final class DraftStore
         $values = [
             'client_revision' => $revision,
             'payload'         => $encoded,
-            'payload_digest'  => $encoded === null ? null : hash('sha256', $encoded),
+            'payload_digest'  => $payload === null ? null : self::digest($payload),
             'modified'        => $now->toSql(),
             'expires'         => min($this->deadline($now, self::IDLE_TTL), $deadline),
         ];
 
-        // A second attempt follows only when another request of the same form stored the draft meanwhile.
-        for ($attempt = 0; $attempt < 2; $attempt++) {
-            $instant = $now->toSql();
-            $query   = $this->update($draft, $values)
-                ->where($this->db->quoteName('saved') . ' = 0')
-                ->where($this->db->quoteName('client_revision') . ' < :revision')
-                ->where($this->db->quoteName('expires') . ' > :now')
-                ->bind(':revision', $revision, ParameterType::INTEGER)
-                ->bind(':now', $instant);
+        $instant = $now->toSql();
+        $query   = $this->update($draft, $values)
+            ->where($this->db->quoteName('saved') . ' = 0')
+            ->where($this->db->quoteName('client_revision') . ' < :revision')
+            ->where($this->db->quoteName('expires') . ' > :now')
+            ->bind(':revision', $revision, ParameterType::INTEGER)
+            ->bind(':now', $instant);
 
-            if ($this->db->setQuery($query)->execute() && $this->db->getAffectedRows() === 1) {
-                return ['payload' => $payload, 'saved' => 0] + $values + $draft;
-            }
+        if ($this->db->setQuery($query)->execute() && $this->db->getAffectedRows() === 1) {
+            return ['payload' => $payload, 'saved' => 0] + $values + $draft;
+        }
 
-            $row = $this->load((int) $draft['owner_id'], $draft['draft_id']);
+        // The draft did not take the values: tell why.
+        $row = $this->load((int) $draft['owner_id'], $draft['draft_id']);
 
-            if ($row === null) {
-                if ($this->insert($draft, $values)) {
-                    return ['payload' => $payload, 'saved' => 0] + $values + $draft;
-                }
+        if ($row === null) {
+            throw new AutosaveException('draft_not_found', 'The draft was not found.');
+        }
 
-                continue;
-            }
+        if ($row['saved']) {
+            throw new AutosaveException('draft_retired', 'The form of this draft has been saved.');
+        }
 
-            if ($row['saved']) {
-                throw new AutosaveException('draft_retired', 'The form of this draft has been saved.');
-            }
+        if ($row['expires'] <= $instant) {
+            throw new AutosaveException('draft_expired', 'The draft has expired.');
+        }
 
-            if ($row['expires'] <= $instant) {
-                throw new AutosaveException('draft_expired', 'The draft has expired.');
-            }
-
-            // A repeated request, e.g. after a timeout, is acknowledged once more. The values are compared, not
-            // $revision: the PostgreSQL driver turns the variables bound to a statement into strings.
-            if ($row['client_revision'] === $values['client_revision'] && $row['payload_digest'] === $values['payload_digest']) {
-                return $row;
-            }
-
-            break;
+        // A repeated request, e.g. after a timeout, is acknowledged once more. The values are compared, not
+        // $revision: the PostgreSQL driver turns the variables bound to a statement into strings.
+        if ($row['client_revision'] === $values['client_revision'] && $row['payload_digest'] === $values['payload_digest']) {
+            return $row;
         }
 
         throw new AutosaveException('revision_conflict', 'A different or newer draft revision is already preserved.');
@@ -275,7 +281,7 @@ final class DraftStore
      * Close the draft of a form that was saved or that another form continues, so that no late autosave of that
      * form stores it again.
      *
-     * @param   array  $draft  The draft, as prepare() or read() returns it.
+     * @param   array  $draft  The draft, as read() returns it.
      * @param   Date   $now    The current time.
      *
      * @return  void
@@ -292,15 +298,7 @@ final class DraftStore
             'expires'        => $this->deadline($now, self::SAVED_TTL),
         ];
 
-        for ($attempt = 0; $attempt < 2; $attempt++) {
-            $this->db->setQuery($this->update($draft, $values))->execute();
-
-            $row = $this->load((int) $draft['owner_id'], $draft['draft_id']);
-
-            if ($row === null ? $this->insert($draft, $values) : (bool) $row['saved']) {
-                return;
-            }
-        }
+        $this->db->setQuery($this->update($draft, $values))->execute();
     }
 
     /**
@@ -331,8 +329,11 @@ final class DraftStore
     }
 
     /**
-     * Delete the owner's other drafts of the same item that keep the same values, and the owner's oldest drafts
-     * above the limit.
+     * Delete the owner's other drafts of the same item that keep the same values, the owner's oldest drafts with
+     * values above the limit, and the owner's expired drafts.
+     *
+     * Drafts without values, e.g. of forms that are open but unchanged, do not count against the limit, so opening
+     * forms never removes unsaved work. They are deleted when they expire.
      *
      * @param   array  $row  The draft after the write, as preserve() returns it.
      *
@@ -362,6 +363,7 @@ final class DraftStore
             ->select($this->db->quoteName('draft_id'))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
+            ->where($this->db->quoteName('payload') . ' IS NOT NULL')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':owner', $owner, ParameterType::INTEGER);
         $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS)->loadColumn();
@@ -376,11 +378,21 @@ final class DraftStore
             $deleted = true;
         }
 
+        // Expired drafts are never offered, so deleting them changes no offer.
+        $instant = $row['modified'];
+        $query   = $this->db->createQuery()
+            ->delete($this->db->quoteName('#__autosave_drafts'))
+            ->where($this->db->quoteName('owner_id') . ' = :owner')
+            ->where($this->db->quoteName('expires') . ' <= :now')
+            ->bind(':owner', $owner, ParameterType::INTEGER)
+            ->bind(':now', $instant);
+        $this->db->setQuery($query)->execute();
+
         return $deleted;
     }
 
     /**
-     * Encode draft values as they are stored. Their digest identifies the same values in other drafts.
+     * Encode draft values as they are stored.
      *
      * @param   array  $payload  The normalized form values.
      *
@@ -391,6 +403,26 @@ final class DraftStore
     private static function encode(array $payload): string
     {
         return json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * Get the digest that identifies the same values in other drafts and in the form that is shown.
+     *
+     * A value of only whitespace counts as empty: an edit layout indents the textarea of an empty editor, which the
+     * form sends until its editor has started and then reports no content.
+     *
+     * @param   array  $payload  The normalized form values.
+     *
+     * @return  string
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private static function digest(array $payload): string
+    {
+        return hash('sha256', self::encode(array_map(
+            static fn (array $pair): array => [$pair[0], trim($pair[1]) === '' ? '' : $pair[1]],
+            $payload
+        )));
     }
 
     /**
@@ -449,45 +481,6 @@ final class DraftStore
         }
 
         return $row;
-    }
-
-    /**
-     * Insert a draft that is not stored yet.
-     *
-     * @param   array  $draft   The draft, as prepare() returns it.
-     * @param   array  $values  The columns to write.
-     *
-     * @return  boolean  False when another request of the same form stored the draft first.
-     *
-     * @since   __DEPLOY_VERSION__
-     */
-    private function insert(array $draft, array $values): bool
-    {
-        $row = (object) ($values + [
-            'draft_id'          => $draft['draft_id'],
-            'owner_id'          => (int) $draft['owner_id'],
-            'context'           => $draft['context'],
-            'target_id'         => $draft['target_id'],
-            'scope'             => json_encode($draft['scope'], JSON_THROW_ON_ERROR),
-            'excluded_fields'   => json_encode($draft['excluded_fields'], JSON_THROW_ON_ERROR),
-            'baseline_revision' => $draft['baseline_revision'],
-            'client_revision'   => 0,
-            'saved'             => 0,
-            'created'           => $draft['created'],
-        ]);
-
-        try {
-            $this->db->insertObject('#__autosave_drafts', $row);
-        } catch (ExecutionFailureException $exception) {
-            // The unique draft ID lets only one request store the draft.
-            if ($this->load($row->owner_id, $row->draft_id) === null) {
-                throw $exception;
-            }
-
-            return false;
-        }
-
-        return true;
     }
 
     /**

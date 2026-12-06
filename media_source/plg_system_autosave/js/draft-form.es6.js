@@ -49,41 +49,69 @@ const takeOver = (configuration) => {
   }
 };
 
-/** Session storage key of the draft that the form of a new item keeps in this browser tab. */
+/** Session storage key of the drafts that the forms of new items keep in this browser tab, by context. */
 const KEPT = 'plg_system_autosave.creation';
 
+/** The number of drafts a browser tab keeps per context, as many as the server keeps drafts of a user. */
+const KEPT_LIMIT = 64;
+
 /**
- * Remember the draft of a new item's form in this browser tab, once the form has kept values.
+ * Read the drafts of new items that this browser tab keeps, by context.
+ *
+ * @returns {Object}
+ */
+const keptByContext = () => {
+  try {
+    const value = JSON.parse(globalThis.sessionStorage.getItem(KEPT));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch (error) {
+    return {};
+  }
+};
+
+/**
+ * Remember the draft of a new item's form in this browser tab, once the form has kept values. The drafts of the
+ * earlier pages of the tab stay remembered: a page that is shown again starts with its form as it opened, and the
+ * work of each earlier page is in its own draft, which the tab offers again.
  *
  * @param {Object} configuration  The form configuration.
  */
 const keep = (configuration) => {
+  const kept = keptByContext();
+  const drafts = Array.isArray(kept[configuration.context]) ? kept[configuration.context] : [];
+
+  kept[configuration.context] = [...drafts.filter((id) => id !== configuration.draftId), configuration.draftId].slice(-KEPT_LIMIT);
+
   try {
-    globalThis.sessionStorage.setItem(KEPT, JSON.stringify({ context: configuration.context, draftId: configuration.draftId }));
+    globalThis.sessionStorage.setItem(KEPT, JSON.stringify(kept));
   } catch (error) {
     // Without session storage a reload starts the new item fresh.
   }
 };
 
 /**
- * Get the draft that the form of a new item kept in this browser tab, when the tab shows the form again: the page
+ * Get the drafts that the forms of new items kept in this browser tab, when the tab shows the form again: the page
  * is reloaded or restored, or opened from its own address. Joomla does that after the session expired: the
  * reloaded page shows the login form, and the login returns to the page (mod_login). A new form that is opened,
  * e.g. with New from the list, starts fresh, so it offers no draft.
  *
  * @param {Object} configuration  The form configuration.
  *
- * @returns {string|null}
+ * @returns {Array<string>}
  */
-const keptDraft = (configuration) => {
+const keptDrafts = (configuration) => {
   try {
     const navigation = globalThis.performance.getEntriesByType('navigation')[0]?.type;
     const again = ['reload', 'back_forward'].includes(navigation) || globalThis.document.referrer === globalThis.location.href;
-    const value = JSON.parse(globalThis.sessionStorage.getItem(KEPT));
-    const kept = configuration.creating && again && value?.context === configuration.context;
-    return kept && typeof value.draftId === 'string' ? value.draftId : null;
+    const drafts = keptByContext()[configuration.context];
+
+    if (!configuration.creating || !again || !Array.isArray(drafts)) {
+      return [];
+    }
+
+    return drafts.filter((id) => typeof id === 'string').slice(-KEPT_LIMIT);
   } catch (error) {
-    return null;
+    return [];
   }
 };
 
@@ -178,7 +206,7 @@ const mountDraftForm = (form, configuration) => {
   let initial = read();
   let last = JSON.stringify(initial);
   const runtime = new DraftRuntime({
-    configuration: { ...configuration, keptDraft: keptDraft(configuration) },
+    configuration: { ...configuration, keptDrafts: keptDrafts(configuration) },
     capture: read,
     baseline: () => {
       settleEditors();
@@ -443,9 +471,9 @@ const mountDraftForm = (form, configuration) => {
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
     }
     // Remove the handed draft only after its values are preserved in this form's draft. A restored draft is
-    // discarded, as Discard does: its form may still be open in another tab, which then stores it again. The draft
-    // of the previous page is closed, as a save closes it: that page is gone, but an autosave that it sent as it was
-    // left can still arrive, and must not store the draft again.
+    // discarded, as Discard does: if its form is still open in another tab, that tab reports that its autosave has
+    // expired. The draft of the previous page is closed, as a save closes it: that page is gone, but an autosave that
+    // it sent as it was left can still arrive, and is refused.
     runtime.flush()
       .then((preserved) => {
         if (!preserved) return null;

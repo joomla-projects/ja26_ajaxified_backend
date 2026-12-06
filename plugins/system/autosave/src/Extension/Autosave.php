@@ -327,13 +327,12 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
                 throw new \InvalidArgumentException('The Autosave request is invalid.');
             }
 
-            // The request only reads the session: the user state keeps the drafts of the forms that are shown. It
-            // releases the session without writing it, as com_installer does for its update check, so it cannot
-            // write an older session over the request of a page that is saved or left meanwhile.
-            $pending = $app->getUserState(DraftService::PENDING);
+            // The request changes nothing in the session. It releases the session without writing it, as com_installer
+            // does for its update check, so it cannot write an older session over the request of a page that is saved
+            // or left meanwhile.
             $app->getSession()->abort();
 
-            $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'), $pending);
+            $result = $this->drafts()->execute($operation, $request, $user, new Date('now', 'UTC'));
             $event->updateEventResult(new JsonResponse($this->formatResult($result), null, false, true));
         } catch (\InvalidArgumentException | \JsonException) {
             $this->failure($event, 'invalid_request', 'The Autosave request is invalid.', 400);

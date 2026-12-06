@@ -288,10 +288,12 @@ export default class DraftRuntime {
     }
     try {
       // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
+      // The form of a new item offers only the drafts that this browser tab kept.
+      const kept = this.configuration.keptDrafts || [];
       const result = await this.request('detect', {
         draft_id: this.configuration.draftId,
         payload: this.capture(),
-        ...(this.configuration.keptDraft ? { source_id: this.configuration.keptDraft } : {}),
+        ...(kept.length ? { kept_ids: kept } : {}),
       });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {

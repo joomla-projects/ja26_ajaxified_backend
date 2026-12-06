@@ -36,7 +36,8 @@ const group = (pairs) => {
 const controls = (form, name) => Array.from(form.elements).filter((element) => element.name === name);
 
 /**
- * Get the label of a field as the form shows it. Joomla renders a field label with the ID <field id>-lbl.
+ * Get the label of a field as the form shows it. Joomla renders a field label with the ID <field id>-lbl. The
+ * marks that the label hides from screen readers, such as the star of a required field, are left out.
  *
  * @param {HTMLFormElement} form  The edit form.
  * @param {string}          name  The control name.
@@ -48,7 +49,9 @@ const label = (form, name) => {
   const ids = [element?.id, element?.closest('fieldset')?.id].filter(Boolean);
 
   for (let index = 0; index < ids.length; index += 1) {
-    const text = form.ownerDocument.getElementById(`${ids[index]}-lbl`)?.textContent.trim();
+    const copy = form.ownerDocument.getElementById(`${ids[index]}-lbl`)?.cloneNode(true);
+    copy?.querySelectorAll('[aria-hidden="true"]').forEach((mark) => mark.remove());
+    const text = copy?.textContent.trim();
 
     if (text) {
       return text;
