@@ -165,6 +165,26 @@ export default class DraftRuntime {
   }
 
   /**
+   * Throw the work of the form away as the page is left, e.g. when the form of a new item is cancelled: its changes
+   * are not autosaved, and a draft that may hold values gets a revision without values, which is offered no more. The
+   * request outlives the page. A revision, not a removal: an autosave of this form that arrives later is refused.
+   */
+  abandon() {
+    if (this.destroyed) return;
+    this.stopTimers();
+    this.pending = false;
+    this.failed = null;
+    this.submitting = true;
+    if (!this.mayHaveDraft) return;
+    this.hidden = true;
+    this.revision += 1;
+    this.request('preserve', { draft_id: this.configuration.draftId, client_revision: this.revision, payload: null })
+      .catch(() => {
+        // The page is gone; a draft that keeps its values is offered as before, until it expires.
+      });
+  }
+
+  /**
    * Wait for a pause in typing again, now that the page is shown.
    */
   show() {

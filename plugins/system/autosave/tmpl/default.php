@@ -114,12 +114,13 @@ $detailToolbar->basicButton('draft-restore-shown', 'PLG_SYSTEM_AUTOSAVE_ACTION_R
                     <table class="table table-sm">
                         <caption class="visually-hidden"><?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DIALOG_CAPTION'); ?></caption>
                         <thead>
+                            <?php // The widths add up to the 66% of the Versions columns, so the table spaces its Date column alike. ?>
                             <tr>
                                 <td class="w-1 text-center">
                                     <?php echo HTMLHelper::_('grid.checkall', 'checkall-toggle', 'Joomla.checkAll(this, \'' . $stub . '\')'); ?>
                                 </td>
                                 <th scope="col" class="w-15"><?php echo Text::_('JDATE'); ?></th>
-                                <th scope="col"><?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DIALOG_EXPIRES'); ?></th>
+                                <th scope="col" class="w-50"><?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DIALOG_EXPIRES'); ?></th>
                             </tr>
                         </thead>
                         <tbody data-draft-rows></tbody>

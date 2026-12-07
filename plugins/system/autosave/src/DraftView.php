@@ -150,6 +150,7 @@ final class DraftView
             'statusId'   => self::CONTROLS_ID,
             'saveTasks'  => array_map(static fn (string $task): string => $controller . '.' . $task, DraftStore::SAVE_TASKS),
             'reloadTask' => $controller . '.reload',
+            'cancelTask' => $controller . '.cancel',
             'unsaved'    => $unsaved,
             'interval'   => $interval * 1000,
             // PHP drops the fields of a request above this limit, so a restore that submits more is refused.
@@ -164,9 +165,13 @@ final class DraftView
             // leaves these out too, so a change of them alone is not autosaved and not compared.
             $descriptor['excluded_fields'] = $provider->excludedNames($form);
             $draft                         = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
-            $configuration                 = [
+
+            // Cancel on the form of a new item throws its work away, so its draft is no longer offered. Close on the
+            // form of a saved item keeps its draft, which is offered when the item is opened again.
+            $configuration = [
                 'available' => true,
                 'draftId'   => $draft['draft_id'],
+                'newItem'   => $descriptor['target'] === null,
                 'context'   => $descriptor['context'],
                 'excluded'  => $descriptor['excluded_fields'],
                 'editors'   => DraftPayload::editorNames($form),

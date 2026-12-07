@@ -522,10 +522,14 @@ const mountDraftForm = (form, configuration) => {
     const autosaving = runtime.pending || runtime.inFlight;
     // The reload task of the form shows this form again with its values, e.g. after the field type or the category
     // changed, as a failed save does. That form continues the draft of this page.
-    if ((autosaving || runtime.lastPreserved) && form.elements.namedItem('task')?.value === configuration.reloadTask) {
+    const task = form.elements.namedItem('task')?.value;
+    if ((autosaving || runtime.lastPreserved) && task === configuration.reloadTask) {
       handOver(configuration, configuration.draftId, false);
     }
-    runtime.leave();
+    // Cancel on the form of a new item throws its work away. The page is left only when the cancel is submitted, so
+    // a cancel that a script stops keeps the draft. Leaving the page in any other way keeps it too.
+    if (configuration.newItem && task === configuration.cancelTask) runtime.abandon();
+    else runtime.leave();
     if (event.persisted) {
       // A page restored from the browser cache has stopped autosaving, and its access may have expired. Load the
       // form again.

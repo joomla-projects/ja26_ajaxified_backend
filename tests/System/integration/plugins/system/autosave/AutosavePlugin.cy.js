@@ -58,6 +58,23 @@ describe('Test that the autosave system plugin', () => {
     rememberDraft();
   });
 
+  it('does not offer a new article that was cancelled', () => {
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft');
+    cy.get('#jform_metadesc').clear({ force: true }).type('Cancelled new article', { force: true });
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // Cancel throws the work away: the draft gets a revision without values, so it is offered no more.
+    cy.clickToolbarButton('Cancel');
+    cy.wait('@preserveDraft').then(({ request }) => expect(request.body.payload).to.equal(null));
+    // A new form opened from a fresh browser tab offers the unsaved new articles, but not this one.
+    cy.window().then((win) => win.sessionStorage.clear());
+    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    rememberDraft();
+    cy.wait('@detectDraft').its('response.body.data.candidates')
+      .then((candidates) => expect(candidates.map((candidate) => candidate.draft_id)).not.to.include(draftIds[0]));
+  });
+
   it('can restore a draft of the whole form, and Save closes it', () => {
     cy.db_createArticle({ title: 'Autosave fixture', introtext: '<p>Saved body</p>' }).then((article) => {
       const edit = `/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`;
