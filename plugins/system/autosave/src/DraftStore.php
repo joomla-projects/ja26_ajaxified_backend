@@ -62,6 +62,15 @@ final class DraftStore
     public const IDLE_TTL = 604800;
 
     /**
+     * How long a draft without values is kept after its last change, in seconds, e.g. the draft of a form that is open
+     * but unchanged, or whose values were discarded. Such a draft holds no work, only the form that may still use it.
+     *
+     * @var    integer
+     * @since  __DEPLOY_VERSION__
+     */
+    public const EMPTY_TTL = 86400;
+
+    /**
      * How long a draft is kept after its form was opened, in seconds.
      *
      * @var    integer
@@ -128,7 +137,7 @@ final class DraftStore
             'client_revision' => 0,
             'saved'           => 0,
             'modified'        => $draft['created'],
-            'expires'         => $this->deadline($now, self::IDLE_TTL),
+            'expires'         => $this->deadline($now, self::EMPTY_TTL),
         ] + $draft);
 
         $this->db->insertObject('#__autosave_drafts', $row);
@@ -250,7 +259,7 @@ final class DraftStore
             'payload'         => $encoded,
             'payload_digest'  => $payload === null ? null : self::digest($payload),
             'modified'        => $now->toSql(),
-            'expires'         => min($this->deadline($now, self::IDLE_TTL), $deadline),
+            'expires'         => min($this->deadline($now, $payload === null ? self::EMPTY_TTL : self::IDLE_TTL), $deadline),
         ];
 
         $instant = $now->toSql();
@@ -326,6 +335,7 @@ final class DraftStore
      * @param   string   $id        The draft ID.
      * @param   integer  $revision  The revision of the draft that was read or listed.
      * @param   string   $keep      The draft of the form that asks, which keeps its values.
+     * @param   Date     $now       The current time.
      *
      * @return  void
      *
@@ -333,7 +343,7 @@ final class DraftStore
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function discard(int $owner, string $id, int $revision, string $keep): void
+    public function discard(int $owner, string $id, int $revision, string $keep, Date $now): void
     {
         $row = $this->load($owner, $id);
 
@@ -341,8 +351,9 @@ final class DraftStore
             throw new AutosaveException('draft_not_found', 'The draft was not found.');
         }
 
-        $values = ['payload' => null, 'payload_digest' => null];
-        $query  = $this->update($row, $values)
+        $expires = $this->deadline($now, self::EMPTY_TTL);
+        $values  = ['payload' => null, 'payload_digest' => null, 'expires' => $expires];
+        $query   = $this->update($row, $values)
             ->where($this->db->quoteName('saved') . ' = 0')
             ->where($this->db->quoteName('client_revision') . ' = :revision')
             ->where($this->db->quoteName('payload_digest') . ' IS NOT NULL')
@@ -364,9 +375,11 @@ final class DraftStore
             ->update($this->db->quoteName('#__autosave_drafts'))
             ->set($this->db->quoteName('payload') . ' = NULL')
             ->set($this->db->quoteName('payload_digest') . ' = NULL')
+            ->set($this->db->quoteName('expires') . ' = :expires')
             ->where($this->db->quoteName('saved') . ' = 0')
             ->where($this->db->quoteName('payload_digest') . ' = :digest')
             ->where($this->db->quoteName('draft_id') . ' <> :keep')
+            ->bind(':expires', $expires)
             ->bind(':digest', $row['payload_digest'])
             ->bind(':keep', $keep);
         $this->db->setQuery($query)->execute();
@@ -390,22 +403,34 @@ final class DraftStore
         $deleted = false;
         $owner   = (int) $row['owner_id'];
         $query   = $this->db->createQuery()
-            ->select($this->db->quoteName('draft_id'))
+            ->select($this->db->quoteName(['draft_id', 'client_revision']))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('payload') . ' IS NOT NULL')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':owner', $owner, ParameterType::INTEGER);
-        $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS)->loadColumn();
+        $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS)->loadAssocList();
 
         if ($older !== []) {
+            // Each draft is deleted at the revision it was selected with: a form that autosaved it since, e.g. in
+            // another tab, made it one of the newest drafts, so it is kept.
             $query = $this->db->createQuery()
                 ->delete($this->db->quoteName('#__autosave_drafts'))
                 ->where($this->db->quoteName('owner_id') . ' = :owner')
-                ->whereIn($this->db->quoteName('draft_id'), $older, ParameterType::STRING)
                 ->bind(':owner', $owner, ParameterType::INTEGER);
-            $this->db->setQuery($query)->execute();
-            $deleted = true;
+            $selected = [];
+
+            foreach ($older as $index => $draft) {
+                $older[$index]['client_revision'] = (int) $draft['client_revision'];
+
+                $query->bind(':prune_draft' . $index, $older[$index]['draft_id'])
+                    ->bind(':prune_revision' . $index, $older[$index]['client_revision'], ParameterType::INTEGER);
+                $selected[] = '(' . $this->db->quoteName('draft_id') . ' = :prune_draft' . $index
+                    . ' AND ' . $this->db->quoteName('client_revision') . ' = :prune_revision' . $index . ')';
+            }
+
+            $this->db->setQuery($query->where('(' . implode(' OR ', $selected) . ')'))->execute();
+            $deleted = $this->db->getAffectedRows() > 0;
         }
 
         // Expired drafts are never offered, so deleting them changes no offer.

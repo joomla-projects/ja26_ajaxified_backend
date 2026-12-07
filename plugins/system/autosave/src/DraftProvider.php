@@ -154,7 +154,8 @@ final class DraftProvider
      */
     public function describe(Form $form, object $item, User $user): array
     {
-        $table  = $this->table();
+        $model  = $this->model();
+        $table  = $model->getTable();
         $key    = $table->getKeyName();
         $target = empty($item->$key) ? null : (string) $item->$key;
         $scope  = [];
@@ -170,7 +171,7 @@ final class DraftProvider
             }
         }
 
-        return $this->descriptor($table, $target, $scope, $user);
+        return $this->descriptor($model, $table, $target, $scope, $user);
     }
 
     /**
@@ -190,20 +191,21 @@ final class DraftProvider
         $target = $draft['target_id'];
 
         $this->authorise($user);
+        $model = $this->model();
 
-        return $this->descriptor($this->table(), $target, $target === null ? $draft['scope'] : [], $user);
+        return $this->descriptor($model, $model->getTable(), $target, $target === null ? $draft['scope'] : [], $user);
     }
 
     /**
-     * Get the table of the item from its model, as FormController::getModel() creates it.
+     * Get the model of the item, as FormController::getModel() creates it.
      *
-     * @return  Table
+     * @return  AdminModel
      *
      * @throws  AutosaveException  When the context has no AdminModel with a table.
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function table(): Table
+    private function model(): AdminModel
     {
         $model = $this->factory->createModel(substr($this->context, strpos($this->context, '.') + 1), 'Administrator', ['ignore_request' => true]);
 
@@ -211,13 +213,11 @@ final class DraftProvider
             throw new AutosaveException('unsupported_context', 'The context has no AdminModel.');
         }
 
-        $table = $model->getTable();
-
-        if (!$table instanceof Table) {
+        if (!$model->getTable() instanceof Table) {
             throw new AutosaveException('unsupported_context', 'The model has no table.');
         }
 
-        return $table;
+        return $model;
     }
 
     /**
@@ -225,9 +225,11 @@ final class DraftProvider
      *
      * The revision changes whenever the row changes, except its volatile columns and the columns that the context
      * ignores, e.g. the impressions of a banner. A save that changes only data stored elsewhere, e.g. tags or
-     * custom fields, changes it through the modified column of the table; a table without one, e.g. of a menu
-     * item, keeps its revision then.
+     * custom fields, changes it through the modified column of the table. A table without one, e.g. of a menu item
+     * or a module, keeps its row when only the associations of the item change, so the revision also covers the
+     * associations, as the model loads them with the item.
      *
+     * @param   AdminModel   $model   The model of the item.
      * @param   Table        $table   The table of the item.
      * @param   string|null  $target  The item ID, or null for a new item.
      * @param   array        $scope   Where a new item belongs.
@@ -239,7 +241,7 @@ final class DraftProvider
      *
      * @since   __DEPLOY_VERSION__
      */
-    private function descriptor(Table $table, ?string $target, array $scope, User $user): array
+    private function descriptor(AdminModel $model, Table $table, ?string $target, array $scope, User $user): array
     {
         $revision = null;
 
@@ -258,7 +260,19 @@ final class DraftProvider
 
             ksort($row);
 
-            $revision = hash('sha256', json_encode([$this->context, $target, $scope, $row], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            $parts = [$this->context, $target, $scope, $row];
+
+            if (!$table->hasField($table->getColumnAlias('modified'))) {
+                $saved = $model->getItem($target);
+
+                if (\is_object($saved) && isset($saved->associations)) {
+                    $associations = (array) $saved->associations;
+                    ksort($associations);
+                    $parts[] = $associations;
+                }
+            }
+
+            $revision = hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
             // Read the checkout without changing it.
             $checkedOut = $table->getColumnAlias('checked_out');

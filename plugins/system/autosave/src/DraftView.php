@@ -166,12 +166,9 @@ final class DraftView
             $descriptor['excluded_fields'] = $provider->excludedNames($form);
             $draft                         = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
 
-            // Cancel on the form of a new item throws its work away, so its draft is no longer offered. Close on the
-            // form of a saved item keeps its draft, which is offered when the item is opened again.
             $configuration = [
                 'available' => true,
                 'draftId'   => $draft['draft_id'],
-                'newItem'   => $descriptor['target'] === null,
                 'context'   => $descriptor['context'],
                 'excluded'  => $descriptor['excluded_fields'],
                 'editors'   => DraftPayload::editorNames($form),

@@ -27,6 +27,21 @@ export function formEditors(form, editors) {
 }
 
 /**
+ * Whether a node is in an editor of a form. An editor shows itself beside its field, in the element around the field,
+ * e.g. TinyMCE its iframe and toolbar, and CodeMirror its view. The editor API tells only which editor had the focus
+ * last, not whether it still has it.
+ *
+ * @param {HTMLFormElement} form     The edit form.
+ * @param {Object}          editors  The Joomla editor API.
+ * @param {?Node}           node     The node, e.g. the element that has the focus.
+ *
+ * @returns {boolean}
+ */
+export function inEditor(form, editors, node) {
+  return !!node && formEditors(form, editors).some(([element]) => element.parentElement?.contains(node));
+}
+
+/**
  * Read the content of the editors of a form that have started, by field name.
  *
  * An editor's field is updated only when the form is submitted, so editor content comes from the
@@ -104,14 +119,14 @@ export function excludedBy(names) {
  * a draft, so they are not read either, nor the fields that the draft excludes, e.g. those that the edit layout does
  * not show from the form data.
  *
- * @param {HTMLFormElement} form      The edit form.
- * @param {Object}          editors   The Joomla editor API.
- * @param {Function}        excluded  Whether a submitted name is excluded, as excludedBy() returns it.
+ * @param {HTMLFormElement}     form      The edit form.
+ * @param {Object}              editors   The Joomla editor API.
+ * @param {Function}            excluded  Whether a submitted name is excluded, as excludedBy() returns it.
+ * @param {Map<string, string>} contents  The content of the editors, as editorContents() read it.
  *
  * @returns {Array<Array<string>>}
  */
-export function capture(form, editors, excluded = () => false) {
-  const contents = editorContents(form, editors);
+export function capture(form, editors, excluded = () => false, contents = editorContents(form, editors)) {
   const pairs = [];
   const data = new FormData(form);
 
@@ -131,8 +146,8 @@ export function capture(form, editors, excluded = () => false) {
 /**
  * Call back when the form may have changed.
  *
- * Form controls report changes with input and change events. Editors in an iframe do not,
- * so the callback also runs on a timer, as often as a pause in typing is autosaved: every second.
+ * Form controls report changes with input and change events, which the callback gets. Editors in an iframe do not,
+ * so the callback also runs on a timer without an event, as often as a pause in typing is autosaved: every second.
  *
  * @param {HTMLFormElement} form      The edit form.
  * @param {Function}        callback  Checks the form.
@@ -142,7 +157,7 @@ export function capture(form, editors, excluded = () => false) {
  */
 export function watch(form, callback, interval = 1000) {
   const view = form.ownerDocument.defaultView;
-  const timer = view.setInterval(callback, interval);
+  const timer = view.setInterval(() => callback(), interval);
 
   form.addEventListener('input', callback);
   form.addEventListener('change', callback);

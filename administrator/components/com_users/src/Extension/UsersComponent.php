@@ -48,7 +48,7 @@ class UsersComponent extends MVCComponent implements BootableExtensionInterface,
     {
         return [
             'com_users.group' => [],
-            'com_users.note'  => ['scope' => ['u_id']],
+            'com_users.note'  => ['scope' => ['user_id']],
         ];
     }
 

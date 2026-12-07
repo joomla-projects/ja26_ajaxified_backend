@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 DEFAULT COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
-SELECT 0, 'plg_system_autosave', 'plugin', 'autosave', 'system', 0, 1, 1, 0, 1, '', '{}', '', 10, 0
+SELECT 0, 'plg_system_autosave', 'plugin', 'autosave', 'system', 0, 1, 1, 0, 1, '', '{}', '', 27, 0
 WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND e.`element` = 'autosave' AND e.`folder` = 'system' AND e.`client_id` = 0);
 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
@@ -35,3 +35,7 @@ WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND 
 INSERT INTO `#__extensions` (`package_id`, `name`, `type`, `element`, `folder`, `client_id`, `enabled`, `access`, `protected`, `locked`, `manifest_cache`, `params`, `custom_data`, `ordering`, `state`)
 SELECT 0, 'plg_privacy_autosave', 'plugin', 'autosave', 'privacy', 0, 1, 1, 0, 1, '', '{}', '', 7, 0
 WHERE NOT EXISTS (SELECT * FROM `#__extensions` e WHERE e.`type` = 'plugin' AND e.`element` = 'autosave' AND e.`folder` = 'privacy' AND e.`client_id` = 0);
+
+-- add post-installation message for autosave
+INSERT INTO `#__postinstall_messages` (`extension_id`, `title_key`, `description_key`, `action_key`, `language_extension`, `language_client_id`, `type`, `action_file`, `action`, `condition_file`, `condition_method`, `version_introduced`, `enabled`)
+SELECT `extension_id`, 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_TITLE', 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_BODY', '', 'plg_system_autosave', 1, 'message', '', '', '', '', '6.3.0', 1 FROM `#__extensions` WHERE `name` = 'files_joomla';

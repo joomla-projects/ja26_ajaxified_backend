@@ -30,7 +30,6 @@ class LanguagesComponent extends MVCComponent implements BootableExtensionInterf
 {
     use HTMLRegistryAwareTrait;
 
-
     /**
      * Returns the contexts whose edit forms keep drafts.
      *
@@ -44,6 +43,7 @@ class LanguagesComponent extends MVCComponent implements BootableExtensionInterf
             'com_languages.language' => [],
         ];
     }
+
     /**
      * Booting the extension. This is the function to set up the environment of the extension like
      * registering new class loaders, etc.

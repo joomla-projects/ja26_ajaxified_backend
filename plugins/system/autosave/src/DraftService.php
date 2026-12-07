@@ -116,7 +116,7 @@ final class DraftService
         }
 
         if ($operation === 'discard') {
-            $this->store->discard($owner, $request['source_id'], $request['client_revision'], $request['draft_id']);
+            $this->store->discard($owner, $request['source_id'], $request['client_revision'], $request['draft_id'], $now);
 
             return [];
         }
@@ -154,7 +154,7 @@ final class DraftService
         if ($operation === 'detect') {
             // A draft with the values that the form shows holds nothing to restore, e.g. after a reload of a form that
             // shows the values of its session, as an edit form does until it is saved or closed. The form of a new item
-            // offers the unsaved drafts of new items where it belongs, e.g. of a form that was closed or of a browser that
+            // offers the unsaved drafts of new items where it belongs, e.g. of a page that was left or of a browser that
             // stopped, as the form of a saved item offers the unsaved drafts of that item.
             $shown      = isset($request['payload']) ? DraftPayload::normalize($request['payload'], $draft['excluded_fields']) : null;
             $candidates = $this->store->find($draft, $now, $shown);

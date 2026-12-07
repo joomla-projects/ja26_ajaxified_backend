@@ -58,13 +58,13 @@ describe('Test that the autosave system plugin', () => {
     rememberDraft();
   });
 
-  it('does not offer a new article that was cancelled', () => {
+  it('does not offer a draft whose form was closed', () => {
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
     rememberDraft();
     cy.wait('@detectDraft');
-    cy.get('#jform_metadesc').clear({ force: true }).type('Cancelled new article', { force: true });
+    cy.get('#jform_metadesc').clear({ force: true }).type('Closed new article', { force: true });
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
-    // Cancel throws the work away: the draft gets a revision without values, so it is offered no more. The page sends
+    // Close throws the work away: the draft gets a revision without values, so it is offered no more. The page sends
     // it while it is left, which Cypress does not see in every browser, so the draft is read until it changes.
     const cleared = (until) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`)
       .then((rows) => {
@@ -145,6 +145,36 @@ describe('Test that the autosave system plugin', () => {
       rememberDraft();
       cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 0);
       cy.get('[data-draft-alert]').should('not.exist');
+    });
+  });
+
+  it('keeps a restored new user note with its user', () => {
+    cy.db_createUser({ name: 'Autosave note user', username: 'autosavenote', email: 'autosavenote@example.com' }).then((id) => {
+      restoreQueries.push(`DELETE FROM #__users WHERE id = ${id}`, `DELETE FROM #__user_usergroup_map WHERE user_id = ${id}`);
+      // A note is added from the row of its user, which the form shows as the user of the note.
+      const add = `/administrator/index.php?option=com_users&task=note.add&u_id=${id}`;
+      const candidates = () => cy.wait('@detectDraft').its('response.body.data.candidates')
+        .then((list) => list.map((candidate) => candidate.draft_id));
+      cy.visit(add);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      cy.get('#jform_subject').clear().type('Unsaved note');
+      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+      cy.window().then((win) => win.sessionStorage.clear());
+      cy.visit(add);
+      rememberDraft();
+      candidates().then((ids) => expect(ids).to.include(draftIds[0]));
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="restore"]').click();
+      cy.get('#jform_subject').should('have.value', 'Unsaved note');
+      rememberDraft();
+      cy.wait('@discardDraft');
+      cy.wait('@detectDraft');
+      // The restored form keeps the note with its user, so a new note of that user offers it again.
+      cy.window().then((win) => win.sessionStorage.clear());
+      cy.visit(add);
+      rememberDraft();
+      candidates().then((ids) => expect(ids).to.include(draftIds[2]));
     });
   });
 

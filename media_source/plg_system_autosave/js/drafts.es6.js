@@ -90,6 +90,11 @@ export default class DraftRuntime {
     // A change waits for a pause in typing, also after a finished change.
     this.finishedChange = false;
     if (this.dirtySince === null) this.dirtySince = Date.now();
+    // A form that was too large to autosave may fit after this change, e.g. when content was removed.
+    if (this.blocked && this.code === 'payload_too_large') {
+      this.blocked = false;
+      this.failed = null;
+    }
     if (this.blocked) return;
     this.status('dirty');
     this.schedule();
@@ -165,7 +170,7 @@ export default class DraftRuntime {
   }
 
   /**
-   * Throw the work of the form away as the page is left, e.g. when the form of a new item is cancelled: its changes
+   * Throw the work of the form away as the page is left, e.g. when the form is closed: its changes
    * are not autosaved, and a draft that may hold values gets a revision without values, which is offered no more. The
    * request outlives the page. A revision, not a removal: an autosave of this form that arrives later is refused.
    */

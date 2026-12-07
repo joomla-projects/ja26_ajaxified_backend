@@ -6,7 +6,7 @@ import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
 import DraftRuntime from './drafts.es6.js';
 import {
-  capture, editorContents, excludedBy, formEditors, watch,
+  capture, editorContents, excludedBy, formEditors, inEditor, watch,
 } from './form-state.es6.js';
 import { compareDraft, restoreForm } from './draft-compare.es6.js';
 import {
@@ -15,6 +15,18 @@ import {
 
 /** Session storage key of the draft that a page hands to the form it submits to. */
 const HANDOVER = 'plg_system_autosave.handover';
+
+/**
+ * The time, in milliseconds, between two reads of the editors while none of them has the focus. An editor changes
+ * without the focus only through a script, e.g. an editor button that inserts an image.
+ */
+const EDITORS_IDLE = 10000;
+
+/**
+ * The editors are read at most one part of this many of the time. Reading an editor serializes its whole content,
+ * which takes long for a long text, e.g. 126 ms for 100 kB in TinyMCE, so such an editor is read less often.
+ */
+const EDITORS_SHARE = 20;
 
 /**
  * Hand a draft to the next form: the draft restored by the reload task of the form, or the draft of a form
@@ -134,7 +146,20 @@ const mountDraftForm = (form, configuration) => {
   const continued = source !== null;
   // The fields that the draft never stores are not read, so a change of them alone is not autosaved or compared.
   const excluded = excludedBy(configuration.excluded || []);
-  const read = () => capture(form, editors, excluded);
+  // The content of the editors as last read: the values of the other fields are read each time.
+  let contents = new Map();
+  let editorsRead = 0;
+  let editorsCost = 0;
+  const readEditors = () => {
+    const start = globalThis.performance.now();
+    contents = editorContents(form, editors);
+    editorsCost = globalThis.performance.now() - start;
+    editorsRead = Date.now();
+  };
+  const read = (editorsChanged = true) => {
+    if (editorsChanged) readEditors();
+    return capture(form, editors, excluded, contents);
+  };
   // The form as rendered.
   let initial = read();
   let last = JSON.stringify(initial);
@@ -156,7 +181,7 @@ const mountDraftForm = (form, configuration) => {
   const started = new Set();
   const settleEditors = () => {
     const active = editors?.getActive?.()?.getId?.();
-    editorContents(form, editors).forEach((content, name) => {
+    contents.forEach((content, name) => {
       if (started.has(name)) return;
       started.add(name);
       if (continued || form.elements.namedItem(name)?.id === active) return;
@@ -195,10 +220,17 @@ const mountDraftForm = (form, configuration) => {
     return kept.length < values.length && JSON.stringify(kept) === JSON.stringify(initial)
       && values.every(([name]) => known.has(name) || !touched.has(name));
   };
-  const check = () => {
+  /**
+   * Check the form for changes.
+   *
+   * @param {boolean} editorsChanged  Whether the editors can have changed since they were last read. Typing in
+   *                                  another field changes none.
+   */
+  const check = (editorsChanged = true) => {
     if (destroyed) return;
+    if (editorsChanged) readEditors();
     settleEditors();
-    const values = read();
+    const values = read(false);
     const key = JSON.stringify(values);
     if (key === last) return;
     last = key;
@@ -211,12 +243,24 @@ const mountDraftForm = (form, configuration) => {
     if (!continued && !runtime.mayHaveDraft && !runtime.pending && key === JSON.stringify(initial)) return;
     runtime.changed();
   };
-  disposers.push(watch(form, check));
+  // An event of a form control is checked at once; it reads the editors when it comes from one, e.g. typing in
+  // CodeMirror. The editors in an iframe report no events, so the timer reads them: while one of them has the focus,
+  // and while none has, every EDITORS_IDLE, both as EDITORS_SHARE allows. A hidden page is checked when it is hidden.
+  const changedBy = (event) => inEditor(form, editors, event?.target);
+  disposers.push(watch(form, (event) => {
+    if (event) {
+      check(changedBy(event));
+      return;
+    }
+    if (form.ownerDocument.visibilityState !== 'visible') return;
+    const focused = inEditor(form, editors, form.ownerDocument.activeElement);
+    if (Date.now() - editorsRead >= Math.max(focused ? 0 : EDITORS_IDLE, editorsCost * EDITORS_SHARE)) check();
+  }));
 
   // A choice in a list, a checkbox or a switch, a text field that is left, or the editor that is left finishes
   // a change, so it is autosaved soon, without waiting for a pause in typing.
-  const finished = () => {
-    check();
+  const finished = (event) => {
+    check(changedBy(event));
     runtime.finished();
   };
   listen(form, 'change', finished);
@@ -250,6 +294,7 @@ const mountDraftForm = (form, configuration) => {
   let editorChecks = 0;
   const awaitEditors = () => {
     if (destroyed) return;
+    readEditors();
     settleEditors();
     editorChecks += 1;
     const fields = formEditors(form, editors).map(([element]) => element);
@@ -526,9 +571,10 @@ const mountDraftForm = (form, configuration) => {
     if ((autosaving || runtime.lastPreserved) && task === configuration.reloadTask) {
       handOver(configuration, configuration.draftId, false);
     }
-    // Cancel on the form of a new item throws its work away. The page is left only when the cancel is submitted, so
-    // a cancel that a script stops keeps the draft. Leaving the page in any other way keeps it too.
-    if (configuration.newItem && task === configuration.cancelTask) runtime.abandon();
+    // Close throws the work of the form away, as FormController::cancel() does with its unsaved values. The page is
+    // left only when the close is submitted, so a close that a script stops keeps the draft. Leaving the page in any
+    // other way keeps it too, e.g. when the browser is closed.
+    if (task === configuration.cancelTask) runtime.abandon();
     else runtime.leave();
     if (event.persisted) {
       // A page restored from the browser cache has stopped autosaving, and its access may have expired. Load the
