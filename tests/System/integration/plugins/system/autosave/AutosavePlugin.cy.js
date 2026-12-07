@@ -64,9 +64,16 @@ describe('Test that the autosave system plugin', () => {
     cy.wait('@detectDraft');
     cy.get('#jform_metadesc').clear({ force: true }).type('Cancelled new article', { force: true });
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
-    // Cancel throws the work away: the draft gets a revision without values, so it is offered no more.
+    // Cancel throws the work away: the draft gets a revision without values, so it is offered no more. The page sends
+    // it while it is left, which Cypress does not see in every browser, so the draft is read until it changes.
+    const cleared = (until) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`)
+      .then((rows) => {
+        if (rows.length === 1 && rows[0].payload === null) return;
+        expect(Date.now(), 'the draft is cleared within 10 seconds').to.be.below(until);
+        cleared(until);
+      });
     cy.clickToolbarButton('Cancel');
-    cy.wait('@preserveDraft').then(({ request }) => expect(request.body.payload).to.equal(null));
+    cy.then(() => cleared(Date.now() + 10000));
     // A new form opened from a fresh browser tab offers the unsaved new articles, but not this one.
     cy.window().then((win) => win.sessionStorage.clear());
     cy.visit('/administrator/index.php?option=com_content&task=article.add');
