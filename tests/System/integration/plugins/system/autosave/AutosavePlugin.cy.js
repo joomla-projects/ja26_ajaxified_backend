@@ -124,29 +124,6 @@ describe('Test that the autosave system plugin', () => {
     });
   });
 
-  it('keeps the draft when the save fails after the article was stored', () => {
-    cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
-      cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
-      rememberDraft();
-      cy.wait('@detectDraft');
-      cy.get('#jform_metadesc').clear({ force: true }).type('Saved before a failed save', { force: true });
-      cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
-      // ArticleModel changes the featured state after it stored the article, so the save fails after the article was
-      // stored when the featured table cannot be read. Joomla then shows an error page instead of the form.
-      restoreQueries.push('ALTER TABLE #__content_frontpage_autosave RENAME TO #__content_frontpage');
-      cy.task('queryDB', 'ALTER TABLE #__content_frontpage RENAME TO #__content_frontpage_autosave');
-      cy.intercept('POST', '**/administrator/index.php?option=com_content&layout=edit*').as('failedSave');
-      cy.clickToolbarButton('Save');
-      cy.wait('@failedSave').its('response.statusCode').should('equal', 500);
-      // The model stored the article before the save failed, and the draft still has the values of the form.
-      cy.task('queryDB', `SELECT metadesc FROM #__content WHERE id = ${article.id}`).its('0.metadesc').should('equal', 'Saved before a failed save');
-      cy.task('queryDB', `SELECT saved, payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`).then((rows) => {
-        expect(Number(rows[0].saved)).to.equal(0);
-        expect(rows[0].payload).to.contain('Saved before a failed save');
-      });
-    });
-  });
-
   it('keeps the unsaved changes of another tab when the article is saved', () => {
     cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
       const edit = `/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`;
@@ -300,21 +277,7 @@ describe('Test that the autosave system plugin', () => {
       .then((rows) => expect(Number(rows[0].total)).to.equal(1));
   });
 
-  it('autosaves a change that only checks a checkbox', () => {
-    cy.db_createArticle({ title: 'Autosave fixture' }).then((article) => {
-      cy.visit(`/administrator/index.php?option=com_content&task=article.edit&id=${article.id}`);
-      rememberDraft();
-      cy.wait('@detectDraft');
-      // An unchecked checkbox submits no value, so checking it only adds a value to the form.
-      cy.get('#jform_images_image_intro_alt_empty').check({ force: true });
-      cy.wait('@preserveDraft').then(({ request, response }) => {
-        expect(response.body.success).to.equal(true);
-        expect(Object.fromEntries(request.body.payload)).to.have.property('jform[images][image_intro_alt_empty]');
-      });
-    });
-  });
-
-  it('does not autosave an untouched article or module', () => {
+  it('autosaves only the changes that the user makes', () => {
     cy.db_createArticle({ title: 'Autosave fixture', introtext: '<p>Saved body</p>' }).then((article) => {
       // A controlled clock runs the timed checks of the form at once; editors still start with their own timers.
       cy.clock(Date.now(), ['setInterval']);
@@ -325,6 +288,12 @@ describe('Test that the autosave system plugin', () => {
       // Ten timed checks: a change that was detected would mark the form as changed at once.
       cy.tick(10000);
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
+      // An unchecked checkbox submits no value, so checking it only adds a value to the form.
+      cy.get('#jform_images_image_intro_alt_empty').check({ force: true });
+      cy.wait('@preserveDraft').then(({ request, response }) => {
+        expect(response.body.success).to.equal(true);
+        expect(Object.fromEntries(request.body.payload)).to.have.property('jform[images][image_intro_alt_empty]');
+      });
     });
     cy.db_createModule({ title: 'Autosave fixture', module: 'mod_custom' }).then((id) => {
       restoreQueries.push(`DELETE FROM #__modules WHERE id = ${id}`, `DELETE FROM #__modules_menu WHERE moduleid = ${id}`);

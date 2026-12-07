@@ -55,6 +55,8 @@ final class DraftProvider
      * @param   string[]                 $scope        The request variables that tell where a new item belongs, e.g. extension.
      * @param   string[]                 $exclude      The fields that the edit layout does not show from the form data,
      *                                                 e.g. params.hideitems.
+     * @param   string[]                 $ignore       The table columns that change without the item being saved,
+     *                                                 e.g. impmade.
      * @param   MVCFactoryInterface      $factory      The MVC factory of the component.
      * @param   CMSApplicationInterface  $application  The administrator application.
      *
@@ -64,6 +66,7 @@ final class DraftProvider
         private readonly string $context,
         private readonly array $scope,
         private readonly array $exclude,
+        private readonly array $ignore,
         private readonly MVCFactoryInterface $factory,
         private readonly CMSApplicationInterface $application
     ) {
@@ -98,8 +101,9 @@ final class DraftProvider
 
         $scope   = array_values(array_filter((array) ($contexts[$context]['scope'] ?? []), 'is_string'));
         $exclude = array_values(array_filter((array) ($contexts[$context]['exclude'] ?? []), 'is_string'));
+        $ignore  = array_values(array_filter((array) ($contexts[$context]['ignore'] ?? []), 'is_string'));
 
-        return new self($context, $scope, $exclude, $component->getMVCFactory(), $application);
+        return new self($context, $scope, $exclude, $ignore, $component->getMVCFactory(), $application);
     }
 
     /**
@@ -219,8 +223,10 @@ final class DraftProvider
     /**
      * Describe the item with the revision of its saved row.
      *
-     * Every save through the model writes the row, so the revision changes whenever the item is saved,
-     * also when only its tags or custom fields changed.
+     * The revision changes whenever the row changes, except its volatile columns and the columns that the context
+     * ignores, e.g. the impressions of a banner. A save that changes only data stored elsewhere, e.g. tags or
+     * custom fields, changes it through the modified column of the table; a table without one, e.g. of a menu
+     * item, keeps its revision then.
      *
      * @param   Table        $table   The table of the item.
      * @param   string|null  $target  The item ID, or null for a new item.
@@ -245,7 +251,7 @@ final class DraftProvider
             $row = [];
 
             foreach (array_keys($table->getFields()) as $column) {
-                if (!\in_array($column, self::VOLATILE_COLUMNS, true)) {
+                if (!\in_array($column, self::VOLATILE_COLUMNS, true) && !\in_array($column, $this->ignore, true)) {
                     $row[$column] = $table->$column;
                 }
             }

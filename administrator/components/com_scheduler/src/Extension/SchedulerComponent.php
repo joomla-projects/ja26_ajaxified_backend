@@ -40,7 +40,11 @@ class SchedulerComponent extends MVCComponent implements BootableExtensionInterf
     public function getAutosaveContexts(): array
     {
         return [
-            'com_scheduler.task' => ['scope' => ['type']],
+            // The scheduler records each run of a task without saving it.
+            'com_scheduler.task' => [
+                'scope'  => ['type'],
+                'ignore' => ['last_exit_code', 'last_execution', 'next_execution', 'times_executed', 'times_failed', 'locked'],
+            ],
         ];
     }
 

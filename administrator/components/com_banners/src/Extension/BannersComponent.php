@@ -57,7 +57,8 @@ class BannersComponent extends MVCComponent implements
     public function getAutosaveContexts(): array
     {
         return [
-            'com_banners.banner' => [],
+            // The site counts the impressions and clicks of a banner without saving it.
+            'com_banners.banner' => ['ignore' => ['impmade', 'clicks', 'reset']],
             'com_banners.client' => [],
         ];
     }

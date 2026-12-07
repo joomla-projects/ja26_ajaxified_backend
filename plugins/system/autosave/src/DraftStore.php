@@ -93,7 +93,7 @@ final class DraftStore
      *
      * Every form stores its own draft when it opens, as FormController checks out the item that it opens for editing,
      * so forms that open at the same time cannot overwrite each other's drafts. A draft without values is never
-     * offered, and prune() deletes such drafts first.
+     * offered, and it is deleted when it expires.
      *
      * @param   integer  $owner       The user ID of the owner.
      * @param   array    $descriptor  The description of the saved item.

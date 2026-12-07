@@ -30,12 +30,15 @@ interface AutosaveServiceInterface
      * - exclude:  The fields that the edit layout does not show from the form data, named with
      *             their group as Form names them, e.g. ['params.hideitems']. A draft never stores
      *             them, as a restore could not show them again.
+     * - ignore:   The table columns that change without the item being saved, e.g. ['impmade', 'clicks']
+     *             of a banner, as the ignoreChanges option of a content type lists them for versions.
+     *             A change of them does not mean that the item was saved after the form was opened.
      *
      * The model of the context saves the item to a table, as AdminModel does. A restore shows a
      * draft through the reload task of the controller, as Joomla shows the form again after a
      * failed save, so the edit layout must show every other field from the form data.
      *
-     * @return  array<string, array{scope?: string[], exclude?: string[]}>
+     * @return  array<string, array{scope?: string[], exclude?: string[], ignore?: string[]}>
      *
      * @since   __DEPLOY_VERSION__
      */
