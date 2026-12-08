@@ -223,7 +223,8 @@ class ContentComponent extends MVCComponent implements
     public function getAutosaveContexts(): array
     {
         return [
-            'com_content.article' => [],
+            // A new translation, created from the associations of an item, belongs to the language that it is created for.
+            'com_content.article' => ['scope' => ['forcedLanguage']],
         ];
     }
 

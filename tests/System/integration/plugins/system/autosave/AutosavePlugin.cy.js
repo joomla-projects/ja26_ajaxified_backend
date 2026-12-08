@@ -59,14 +59,28 @@ describe('Test that the autosave system plugin', () => {
   });
 
   it('does not offer a draft whose form was closed', () => {
-    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    const add = '/administrator/index.php?option=com_content&task=article.add';
+    const offered = () => cy.wait('@detectDraft').its('response.body.data.candidates')
+      .then((candidates) => candidates.map((candidate) => candidate.draft_id));
+    cy.visit(add);
     rememberDraft();
     cy.wait('@detectDraft');
+    cy.get('#jform_metadesc').clear({ force: true }).type('Unsaved new article', { force: true });
+    cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // A close that a script cancels keeps the form open, so leaving the page later keeps the draft. A new form
+    // opened from a fresh browser tab offers it.
+    cy.get('form[name="adminForm"]').then(([form]) => form.addEventListener('submit', (event) => event.preventDefault(), { once: true }));
+    cy.clickToolbarButton('Cancel');
+    cy.get('#jform_metadesc').should('have.value', 'Unsaved new article');
+    cy.window().then((win) => win.sessionStorage.clear());
+    cy.visit(add);
+    rememberDraft();
+    offered().then((ids) => expect(ids).to.include(draftIds[0]));
     cy.get('#jform_metadesc').clear({ force: true }).type('Closed new article', { force: true });
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
     // Close throws the work away: the draft gets a revision without values, so it is offered no more. The page sends
     // it while it is left, which Cypress does not see in every browser, so the draft is read until it changes.
-    const cleared = (until) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[0]}'`)
+    const cleared = (until) => cy.task('queryDB', `SELECT payload FROM #__autosave_drafts WHERE draft_id = '${draftIds[1]}'`)
       .then((rows) => {
         if (rows.length === 1 && rows[0].payload === null) return;
         expect(Date.now(), 'the draft is cleared within 10 seconds').to.be.below(until);
@@ -74,12 +88,10 @@ describe('Test that the autosave system plugin', () => {
       });
     cy.clickToolbarButton('Cancel');
     cy.then(() => cleared(Date.now() + 10000));
-    // A new form opened from a fresh browser tab offers the unsaved new articles, but not this one.
     cy.window().then((win) => win.sessionStorage.clear());
-    cy.visit('/administrator/index.php?option=com_content&task=article.add');
+    cy.visit(add);
     rememberDraft();
-    cy.wait('@detectDraft').its('response.body.data.candidates')
-      .then((candidates) => expect(candidates.map((candidate) => candidate.draft_id)).not.to.include(draftIds[0]));
+    offered().then((ids) => expect(ids).not.to.include(draftIds[1]));
   });
 
   it('can restore a draft of the whole form, and Save closes it', () => {
@@ -358,6 +370,46 @@ describe('Test that the autosave system plugin', () => {
       cy.get('joomla-field-module-order select option').should('exist');
       cy.tick(10000);
       cy.get('[data-draft-state="clean"]').should('not.have.attr', 'hidden');
+    });
+  });
+
+  it('never autosaves the key of a request task, and keeps it on restore', () => {
+    cy.db_createSchedulerTask({
+      title: 'Autosave fixture',
+      type: 'plg_task_requests_task_get',
+      execution_rules: { 'rule-type': 'manual' },
+      cron_rules: { type: 'manual', exp: '' },
+      params: {
+        url: 'https://example.com', timeout: 120, auth: 1, authType: 'Bearer', authKey: 'autosave-test-key',
+      },
+    }).then((task) => {
+      restoreQueries.push(`DELETE FROM #__scheduler_tasks WHERE id = ${task.id}`);
+      const edit = `/administrator/index.php?option=com_scheduler&task=task.edit&id=${task.id}`;
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft');
+      // The key is a secret in a text field, so a draft never stores it.
+      cy.get('#jform_title').clear().type('Recovered autosave title');
+      cy.wait('@preserveDraft').then(({ request }) => {
+        const names = request.body.payload.map(([name]) => name);
+        expect(names).to.include('jform[title]');
+        expect(names).not.to.include('jform[params][authKey]');
+      });
+      cy.visit(edit);
+      rememberDraft();
+      cy.wait('@detectDraft').its('response.body.data.candidates').should('have.length', 1);
+      cy.get('[data-draft-alert] [data-draft-action="review"]').click();
+      cy.get('joomla-dialog [data-draft-list-toolbar] [data-draft-action="restore"]').click();
+      // A restore keeps the key that the form shows, so Save keeps it too.
+      cy.get('#jform_title').should('have.value', 'Recovered autosave title');
+      cy.get('#jform_params_authKey').should('have.value', 'autosave-test-key');
+      rememberDraft();
+      cy.clickToolbarButton('Save & Close');
+      cy.checkForSystemMessage('Item saved');
+      cy.task('queryDB', `SELECT title, params FROM #__scheduler_tasks WHERE id = ${task.id}`).then(([row]) => {
+        expect(row.title).to.equal('Recovered autosave title');
+        expect(JSON.parse(row.params).authKey).to.equal('autosave-test-key');
+      });
     });
   });
 

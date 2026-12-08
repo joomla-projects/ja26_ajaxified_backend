@@ -44,8 +44,9 @@ class ModulesComponent extends MVCComponent implements BootableExtensionInterfac
     public function getAutosaveContexts(): array
     {
         return [
-            // The menu assignment is shown as saved, not from the form data.
-            'com_modules.module' => ['scope' => ['client_id', 'module'], 'exclude' => ['assignment', 'assigned']],
+            // The menu assignment is shown as saved, not from the form data. A new translation, created from the
+            // associations of a module, belongs to the language that it is created for.
+            'com_modules.module' => ['scope' => ['client_id', 'module', 'forcedLanguage'], 'exclude' => ['assignment', 'assigned']],
         ];
     }
 

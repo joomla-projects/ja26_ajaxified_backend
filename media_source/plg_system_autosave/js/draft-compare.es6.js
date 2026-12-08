@@ -220,12 +220,24 @@ export function compareDraft(form, current, draft) {
   const rows = [];
 
   names.forEach((name) => {
-    const left = display(form, name, currentValues.get(name) || []);
-    const right = display(form, name, draftValues.get(name) || []);
+    const currentValue = currentValues.get(name) || [];
+    const draftValue = draftValues.get(name) || [];
 
-    if (left !== right) {
-      rows.push(row(document, label(form, name) || name, [left, right, difference(document, left, right)]));
+    // The submitted values decide whether a field changed; the form shows them as it does, e.g. option text. Two
+    // values that show the same, e.g. two options with the same text, are shown as they are submitted.
+    if (JSON.stringify(currentValue) === JSON.stringify(draftValue)) {
+      return;
     }
+
+    let left = display(form, name, currentValue);
+    let right = display(form, name, draftValue);
+
+    if (left === right) {
+      left = currentValue.join(', ');
+      right = draftValue.join(', ');
+    }
+
+    rows.push(row(document, label(form, name) || name, [left, right, difference(document, left, right)]));
   });
 
   if (!rows.length) {
@@ -243,17 +255,19 @@ export function compareDraft(form, current, draft) {
 /**
  * Build the form that submits draft values to the reload task of the edit form, which shows them without saving.
  *
- * The control fields of the edit form are kept, such as the form token and the return URL. Passwords are never
- * part of a draft, so the passwords that the form shows are kept too, e.g. a saved API key, which a save would
- * otherwise clear. A password in a subform row that the draft does not have is left out with its row. The task
- * field comes last, as Joomla.submitform() sets it.
+ * The control fields of the edit form are kept, such as the form token and the return URL. The values that a draft
+ * never stores are kept as the form shows them: passwords, e.g. a saved API key, which a save would otherwise clear,
+ * and the excluded fields, e.g. the counters of a banner, which the reload task would otherwise show empty. Such a
+ * value in a subform row that the draft does not have is left out with its row. The task field comes last, as
+ * Joomla.submitform() sets it.
  *
- * @param {HTMLFormElement}      form   The edit form.
- * @param {Array<Array<string>>} pairs  The draft values.
+ * @param {HTMLFormElement}      form      The edit form.
+ * @param {Array<Array<string>>} pairs     The draft values.
+ * @param {Function}             excluded  Whether a submitted name is excluded, as excludedBy() returns it.
  *
  * @returns {HTMLFormElement} The form, not yet in the document.
  */
-export function restoreForm(form, pairs) {
+export function restoreForm(form, pairs, excluded = () => false) {
   const document = form.ownerDocument;
   const target = document.createElement('form');
   const add = (name, value) => {
@@ -280,13 +294,17 @@ export function restoreForm(form, pairs) {
 
   pairs.forEach(([name, value]) => add(name, value));
 
-  Array.from(form.elements).filter(isPassword).forEach((element) => {
-    if (element.disabled || !element.name.startsWith('jform[')) return;
-    const row = element.closest('.subform-repeatable-group[data-group]');
+  // The form submits these values as the browser does: the selected options and checked choices, no disabled
+  // controls and no files.
+  new FormData(form).forEach((value, name) => {
+    if (typeof value !== 'string' || !name.startsWith('jform[')) return;
+    const element = Array.from(form.elements).find((control) => control.name === name);
+    if (!excluded(name) && !(element && isPassword(element))) return;
+    const row = element?.closest('.subform-repeatable-group[data-group]');
     const key = row ? `[${row.dataset.group}]` : '';
-    const at = key ? element.name.indexOf(key) : -1;
-    if (at !== -1 && !pairs.some(([name]) => name.startsWith(element.name.slice(0, at + key.length)))) return;
-    add(element.name, element.value);
+    const at = key ? name.indexOf(key) : -1;
+    if (at !== -1 && !pairs.some(([pair]) => pair.startsWith(name.slice(0, at + key.length)))) return;
+    add(name, value);
   });
 
   add('task', '');

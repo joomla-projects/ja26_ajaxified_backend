@@ -34,7 +34,7 @@ $statusStates = [
 ];
 ?>
 <div id="<?php echo DraftView::CONTROLS_ID; ?>-status" class="d-flex align-items-center gap-2 order-last order-sm-0 mt-2 mt-sm-0 ms-sm-3">
-    <span data-draft-status aria-busy="false" title="<?php echo htmlspecialchars(Text::_('PLG_SYSTEM_AUTOSAVE_DRAFT_SAVE_HELP'), ENT_QUOTES, 'UTF-8'); ?>">
+    <span data-draft-status aria-busy="false">
         <?php foreach ($statusStates as $statusState => [$statusText, $statusIcon]) : ?>
             <span data-draft-state="<?php echo $statusState; ?>" hidden>
                 <?php if ($statusText !== null) : ?>

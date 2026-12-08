@@ -73,7 +73,8 @@ class ContactComponent extends MVCComponent implements
     public function getAutosaveContexts(): array
     {
         return [
-            'com_contact.contact' => [],
+            // A new translation, created from the associations of an item, belongs to the language that it is created for.
+            'com_contact.contact' => ['scope' => ['forcedLanguage']],
         ];
     }
 

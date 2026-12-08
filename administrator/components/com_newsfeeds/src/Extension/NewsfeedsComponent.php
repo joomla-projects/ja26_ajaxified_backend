@@ -60,7 +60,8 @@ class NewsfeedsComponent extends MVCComponent implements
     public function getAutosaveContexts(): array
     {
         return [
-            'com_newsfeeds.newsfeed' => [],
+            // A new translation, created from the associations of an item, belongs to the language that it is created for.
+            'com_newsfeeds.newsfeed' => ['scope' => ['forcedLanguage']],
         ];
     }
 

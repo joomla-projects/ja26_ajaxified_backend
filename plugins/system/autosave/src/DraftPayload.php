@@ -13,6 +13,7 @@ namespace Joomla\Plugin\System\Autosave;
 use Joomla\CMS\Form\Field\EditorField;
 use Joomla\CMS\Form\Field\FileField;
 use Joomla\CMS\Form\Field\PasswordField;
+use Joomla\CMS\Form\Field\RulesField;
 use Joomla\CMS\Form\Field\SubformField;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Form\FormHelper;
@@ -38,8 +39,9 @@ final class DraftPayload
     private const MAX_NAME_LENGTH = 1024;
 
     /**
-     * Get the names of the form fields whose values are never stored in a draft: password and file fields, also
-     * in subforms. In a name, [] stands for any row of a repeatable subform.
+     * Get the names of the form fields whose values are never stored in a draft: password and file fields, and the
+     * permissions, which Joomla shows and saves from the rules of the asset, also in subforms. In a name, [] stands
+     * for any row of a repeatable subform.
      *
      * @param   Form  $form  The prepared edit form.
      *
@@ -49,7 +51,8 @@ final class DraftPayload
      */
     public static function excludedNames(Form $form): array
     {
-        $sensitive = static fn (string $class): bool => is_a($class, PasswordField::class, true) || is_a($class, FileField::class, true);
+        $sensitive = static fn (string $class): bool => is_a($class, PasswordField::class, true) || is_a($class, FileField::class, true)
+            || is_a($class, RulesField::class, true);
 
         return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $sensitive, true)));
     }

@@ -307,9 +307,17 @@ const mountDraftForm = (form, configuration) => {
 
   // Joomla.submitform produces a submit event. The save closes this draft, which the request names.
   const removeMetadata = () => form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());
+  // The task of the submission that leaves the page. Joomla.submitform() keeps the task in the form when a listener
+  // cancels the submission, so the task field does not tell whether the form was submitted with it.
+  let submitted = null;
   listen(form, 'submit', (event) => {
     removeMetadata();
-    if (event.defaultPrevented || !configuration.saveTasks.includes(form.elements.namedItem('task')?.value)) return;
+    const task = form.elements.namedItem('task')?.value || null;
+    submitted = event.defaultPrevented ? null : task;
+    setTimeout(() => {
+      if (event.defaultPrevented && submitted === task) submitted = null;
+    }, 0);
+    if (event.defaultPrevented || !configuration.saveTasks.includes(task)) return;
     const hidden = form.ownerDocument.createElement('input');
     hidden.type = 'hidden';
     hidden.name = 'autosave[draft_id]';
@@ -356,7 +364,7 @@ const mountDraftForm = (form, configuration) => {
     if (!result) return;
     // PHP drops the fields of a request above its max_input_vars, the task last, so such a restore would show
     // nothing. It is refused, and the draft stays available.
-    const target = restoreForm(form, result.payload);
+    const target = restoreForm(form, result.payload, excluded);
     if (target.elements.length > configuration.inputLimit) {
       throw Object.assign(new Error('Too many fields to restore'), { code: 'input_limit' });
     }
@@ -567,13 +575,12 @@ const mountDraftForm = (form, configuration) => {
     const autosaving = runtime.pending || runtime.inFlight;
     // The reload task of the form shows this form again with its values, e.g. after the field type or the category
     // changed, as a failed save does. That form continues the draft of this page.
-    const task = form.elements.namedItem('task')?.value;
+    const task = submitted;
     if ((autosaving || runtime.lastPreserved) && task === configuration.reloadTask) {
       handOver(configuration, configuration.draftId, false);
     }
-    // Close throws the work of the form away, as FormController::cancel() does with its unsaved values. The page is
-    // left only when the close is submitted, so a close that a script stops keeps the draft. Leaving the page in any
-    // other way keeps it too, e.g. when the browser is closed.
+    // Close throws the work of the form away, as FormController::cancel() does with its unsaved values. A close that
+    // a script cancels keeps the draft, and so does leaving the page in any other way, e.g. closing the browser.
     if (task === configuration.cancelTask) runtime.abandon();
     else runtime.leave();
     if (event.persisted) {

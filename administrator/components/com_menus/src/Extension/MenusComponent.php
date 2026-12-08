@@ -47,8 +47,9 @@ class MenusComponent extends MVCComponent implements
     {
         return [
             'com_menus.menu' => ['scope' => ['client_id']],
-            // The hidden items of a Menu Item Container are shown as saved, not from the form data.
-            'com_menus.item' => ['scope' => ['client_id', 'menutype'], 'exclude' => ['params.hideitems']],
+            // The hidden items of a Menu Item Container are shown as saved, not from the form data. A new translation,
+            // created from the associations of an item, belongs to the language that it is created for.
+            'com_menus.item' => ['scope' => ['client_id', 'menutype', 'forcedLanguage'], 'exclude' => ['params.hideitems']],
         ];
     }
 

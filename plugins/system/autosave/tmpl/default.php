@@ -112,7 +112,7 @@ $detailToolbar->basicButton('draft-restore-shown', 'PLG_SYSTEM_AUTOSAVE_ACTION_R
                 </div>
                 <form id="<?php echo $listId; ?>" data-stub="<?php echo $stub; ?>" data-draft-list>
                     <table class="table table-sm">
-                        <caption class="visually-hidden"><?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DIALOG_CAPTION'); ?></caption>
+                        <caption class="visually-hidden"><?php echo Text::_('PLG_SYSTEM_AUTOSAVE_DIALOG_TITLE'); ?></caption>
                         <thead>
                             <?php // The widths add up to the 66% of the Versions columns, so the table spaces its Date column alike. ?>
                             <tr>

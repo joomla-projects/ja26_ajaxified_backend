@@ -27,9 +27,10 @@ interface AutosaveServiceInterface
      * e.g. com_content.article. The options are:
      * - scope:    The request variables that tell where a new item belongs, as the controller
      *             appends them to the edit URL, e.g. ['workflow_id', 'extension'] for a transition.
-     * - exclude:  The fields that the edit layout does not show from the form data, named with
-     *             their group as Form names them, e.g. ['params.hideitems']. A draft never stores
-     *             them, as a restore could not show them again.
+     * - exclude:  The fields that a draft never stores, named with their group as Form names them,
+     *             e.g. ['params.hideitems']: fields that the edit layout does not show from the form
+     *             data, values that change without the item being saved, and secrets in text fields.
+     *             A restore keeps them as the form shows them.
      * - ignore:   The table columns that change without the item being saved, e.g. ['impmade', 'clicks']
      *             of a banner, as the ignoreChanges option of a content type lists them for versions.
      *             A change of them does not mean that the item was saved after the form was opened.
