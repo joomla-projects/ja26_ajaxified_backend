@@ -161,8 +161,9 @@ final class DraftView
             $provider   = DraftProvider::resolve($application, $context);
             $descriptor = $provider->describe($form, $item, $user);
 
-            // The whole form is stored; the draft keeps only the names of the fields that are never stored. The form
-            // leaves these out too, so a change of them alone is not autosaved and not compared.
+            // The draft stores the fields that the user changed. It keeps the names of the fields that are never
+            // stored, and the form leaves these out too, so a change of them alone is not autosaved and not compared.
+            // A subform is changed as a whole, so the form needs its name.
             $descriptor['excluded_fields'] = $provider->excludedNames($form);
             $draft                         = $this->drafts->open($user, $descriptor, new Date('now', 'UTC'));
 
@@ -172,7 +173,10 @@ final class DraftView
                 'context'   => $descriptor['context'],
                 'excluded'  => $descriptor['excluded_fields'],
                 'editors'   => DraftPayload::editorNames($form),
-                'endpoint'  => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
+                'subforms'  => DraftPayload::subformNames($form),
+                // Cancel on the form of a new item throws its work away; Close on the form of a saved item keeps it.
+                'newItem'  => $descriptor['target'] === null,
+                'endpoint' => Route::_('index.php?option=com_ajax&plugin=autosave&group=system&format=json', false),
             ] + $configuration;
         } catch (AutosaveException $exception) {
             $configuration['errorCode'] = $exception->getErrorCode();

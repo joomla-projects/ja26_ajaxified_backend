@@ -98,14 +98,14 @@ export function isPassword(element) {
 }
 
 /**
- * Get a test for the names of fields that a draft never stores, as the server excludes them: a name also excludes
- * the values submitted below it, and its [] matches any subform row.
+ * Get a test for the values of some fields, as the server tests them: a name matches its own values and the values
+ * submitted below it, e.g. the rows of a subform, and [] in a name matches any row of a repeatable subform.
  *
- * @param {string[]} names  The excluded names, e.g. jform[params][hideitems].
+ * @param {string[]} names  The names of the fields, e.g. jform[params][hideitems].
  *
- * @returns {Function} Whether a submitted name is excluded.
+ * @returns {Function} Whether a submitted name is a value of one of the fields.
  */
-export function excludedBy(names) {
+export function matchesFields(names) {
   if (!names.length) return () => false;
   const patterns = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\\[\\]', '\\[[^\\[\\]]*\\]'));
   const pattern = new RegExp(`^(?:${patterns.join('|')})(?:\\[|$)`);
@@ -121,7 +121,7 @@ export function excludedBy(names) {
  *
  * @param {HTMLFormElement}     form      The edit form.
  * @param {Object}              editors   The Joomla editor API.
- * @param {Function}            excluded  Whether a submitted name is excluded, as excludedBy() returns it.
+ * @param {Function}            excluded  Whether a submitted name is excluded, as matchesFields() returns it.
  * @param {Map<string, string>} contents  The content of the editors, as editorContents() read it.
  *
  * @returns {Array<Array<string>>}
@@ -141,6 +141,71 @@ export function capture(form, editors, excluded = () => false, contents = editor
   });
 
   return pairs;
+}
+
+/**
+ * Get the field of each submitted name. A field is changed as a whole: all values that it submits under its name,
+ * e.g. a list of checkboxes, and a subform with all of its rows, whose order the user can change without changing
+ * their names. A subform that is not in another subform is such a field.
+ *
+ * @param {string[]} subforms  The names of the subforms, e.g. jform[params][rows].
+ *
+ * @returns {Function} The name of the field of a submitted name.
+ */
+export function fieldOf(subforms) {
+  const tests = subforms.map((name) => [name, matchesFields([name])]);
+  return (name) => tests.find(([, test]) => test(name))?.[0] ?? name;
+}
+
+/**
+ * Get the fields whose values differ, in the order of the form. A field that submits no more values, e.g. a checkbox
+ * that is unchecked or a subform row that is removed, differs too.
+ *
+ * @param {Array<Array<string>>} before  The earlier values.
+ * @param {Array<Array<string>>} after   The values now.
+ * @param {Function}             field   The field of a submitted name, as fieldOf() returns it.
+ *
+ * @returns {string[]} The names of the fields.
+ */
+export function changedFields(before, after, field) {
+  const fields = (pairs) => pairs.reduce((map, pair) => map.set(field(pair[0]), [...(map.get(field(pair[0])) || []), pair]), new Map());
+  const earlier = fields(before);
+  const now = fields(after);
+
+  return [...new Set([...now.keys(), ...earlier.keys()])]
+    .filter((name) => JSON.stringify(earlier.get(name) || []) !== JSON.stringify(now.get(name) || []));
+}
+
+/**
+ * Put the values of some fields into the values of a form, where the form has the field, or after its values.
+ * The other fields keep their values.
+ *
+ * @param {Array<Array<string>>} values       The values of the form.
+ * @param {Array<Array<string>>} replacement  The values of the fields, e.g. of a draft.
+ * @param {string[]}             fields       The names of the fields.
+ *
+ * @returns {Array<Array<string>>}
+ */
+export function replaceFields(values, replacement, fields) {
+  const tests = fields.map((name) => [name, matchesFields([name])]);
+  const fieldOfValue = (name) => tests.find(([, test]) => test(name))?.[0];
+  const valuesOf = (field) => replacement.filter(([name]) => fieldOfValue(name) === field);
+  const placed = new Set();
+  const merged = [];
+
+  values.forEach((pair) => {
+    const field = fieldOfValue(pair[0]);
+
+    if (field === undefined) {
+      merged.push(pair);
+    } else if (!placed.has(field)) {
+      placed.add(field);
+      merged.push(...valuesOf(field));
+    }
+  });
+  fields.filter((field) => !placed.has(field)).forEach((field) => merged.push(...valuesOf(field)));
+
+  return merged;
 }
 
 /**

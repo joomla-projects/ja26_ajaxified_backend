@@ -16,6 +16,7 @@ use Joomla\CMS\Autosave\AutosaveServiceInterface;
 use Joomla\CMS\Date\Date;
 use Joomla\CMS\Document\HtmlDocument;
 use Joomla\CMS\Event\Application\AfterDispatchEvent;
+use Joomla\CMS\Event\Model\AfterDeleteEvent as ModelAfterDeleteEvent;
 use Joomla\CMS\Event\Model\AfterSaveEvent;
 use Joomla\CMS\Event\Model\PrepareFormEvent;
 use Joomla\CMS\Event\Plugin\AjaxEvent;
@@ -61,6 +62,7 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
         'draft.read'     => 'read',
         'draft.discard'  => 'discard',
         'draft.close'    => 'close',
+        'draft.release'  => 'release',
     ];
 
     /**
@@ -119,13 +121,16 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     public static function getSubscribedEvents(): array
     {
         return [
-            'onAfterDispatch'      => 'onAfterDispatch',
-            'onAjaxAutosave'       => 'onAjaxAutosave',
-            'onContentAfterSave'   => 'onContentAfterSave',
-            'onContentPrepareForm' => 'onContentPrepareForm',
-            'onExtensionAfterSave' => 'onExtensionAfterSave',
-            'onUserAfterSaveGroup' => 'onUserAfterSaveGroup',
-            'onUserAfterDelete'    => 'onUserAfterDelete',
+            'onAfterDispatch'        => 'onAfterDispatch',
+            'onAjaxAutosave'         => 'onAjaxAutosave',
+            'onContentAfterDelete'   => 'onContentAfterDelete',
+            'onContentAfterSave'     => 'onContentAfterSave',
+            'onContentPrepareForm'   => 'onContentPrepareForm',
+            'onExtensionAfterDelete' => 'onExtensionAfterDelete',
+            'onExtensionAfterSave'   => 'onExtensionAfterSave',
+            'onUserAfterDeleteGroup' => 'onUserAfterDeleteGroup',
+            'onUserAfterSaveGroup'   => 'onUserAfterSaveGroup',
+            'onUserAfterDelete'      => 'onUserAfterDelete',
             // A controller ends a save with a redirect, which responds with this application event of the framework.
             ApplicationEvents::BEFORE_RESPOND => 'onApplicationBeforeRespond',
         ];
@@ -313,6 +318,48 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     }
 
     /**
+     * Delete the drafts of a content item that the model deleted.
+     *
+     * @param   ModelAfterDeleteEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onContentAfterDelete(ModelAfterDeleteEvent $event): void
+    {
+        $this->deleteItemDrafts($event);
+    }
+
+    /**
+     * Delete the drafts of an extension item, e.g. a module, that the model deleted.
+     *
+     * @param   ModelAfterDeleteEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onExtensionAfterDelete(ModelAfterDeleteEvent $event): void
+    {
+        $this->deleteItemDrafts($event);
+    }
+
+    /**
+     * Delete the drafts of a user group that the model deleted.
+     *
+     * @param   ModelAfterDeleteEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public function onUserAfterDeleteGroup(ModelAfterDeleteEvent $event): void
+    {
+        $this->deleteItemDrafts($event);
+    }
+
+    /**
      * Delete the drafts of a deleted user.
      *
      * @param   AfterDeleteEvent  $event  The event instance.
@@ -452,6 +499,34 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
             ];
         } catch (\Throwable $exception) {
             $app->getLogger()->warning('Optional draft reconciliation failed.', ['exception_class' => $exception::class]);
+        }
+    }
+
+    /**
+     * Delete the drafts of all users of an item that the model deleted, as Versions deletes the versions of the item.
+     *
+     * AdminModel names the context after the model, e.g. com_content.article, as the drafts of its form are named. The
+     * deleted table still holds the ID of the item. An item can be deleted outside the administrator too, e.g. through
+     * the API, so every client deletes its drafts. A failure never changes the deletion.
+     *
+     * @param   ModelAfterDeleteEvent  $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private function deleteItemDrafts(ModelAfterDeleteEvent $event): void
+    {
+        $table = $event->getItem();
+
+        if (!$table instanceof Table || (string) $table->getId() === '') {
+            return;
+        }
+
+        try {
+            $this->drafts()->deleteItem($event->getContext(), (string) $table->getId());
+        } catch (\Throwable $exception) {
+            $this->getApplication()->getLogger()->warning('Optional draft deletion failed.', ['exception_class' => $exception::class]);
         }
     }
 

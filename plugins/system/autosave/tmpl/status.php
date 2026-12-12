@@ -22,6 +22,9 @@ use Joomla\Plugin\System\Autosave\DraftView;
  *
  * On a small screen the template collapses the toolbar into a list of full-width buttons, so the status ends that
  * list instead of standing between its buttons. The Bootstrap breakpoint sm is the width where the template does so.
+ *
+ * The status has the colour of the page text (text-body). The toolbar keeps the dark text colour of the light mode
+ * in the dark mode, as only its buttons, which have their own colours, show text in core.
  */
 $statusStates = [
     'clean'       => [null, null],
@@ -33,7 +36,7 @@ $statusStates = [
     'unavailable' => ['PLG_SYSTEM_AUTOSAVE_DRAFT_STATE_UNAVAILABLE', 'icon-exclamation-triangle'],
 ];
 ?>
-<div id="<?php echo DraftView::CONTROLS_ID; ?>-status" class="d-flex align-items-center gap-2 order-last order-sm-0 mt-2 mt-sm-0 ms-sm-3">
+<div id="<?php echo DraftView::CONTROLS_ID; ?>-status" class="d-flex align-items-center gap-2 text-body order-last order-sm-0 mt-2 mt-sm-0 ms-sm-3">
     <span data-draft-status aria-busy="false">
         <?php foreach ($statusStates as $statusState => [$statusText, $statusIcon]) : ?>
             <span data-draft-state="<?php echo $statusState; ?>" hidden>

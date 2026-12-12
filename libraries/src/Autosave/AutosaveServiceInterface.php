@@ -29,8 +29,10 @@ interface AutosaveServiceInterface
      *             appends them to the edit URL, e.g. ['workflow_id', 'extension'] for a transition.
      * - exclude:  The fields that a draft never stores, named with their group as Form names them,
      *             e.g. ['params.hideitems']: fields that the edit layout does not show from the form
-     *             data, values that change without the item being saved, and secrets in text fields.
-     *             A restore keeps them as the form shows them.
+     *             data, and values that change without the item being saved. A restore keeps them as the
+     *             form shows them. A field that holds a secret, e.g. an API key in a text field, sets the
+     *             attribute autosave="false" in its form XML instead, also when an extension adds it to
+     *             another form.
      * - ignore:   The table columns that change without the item being saved, e.g. ['impmade', 'clicks']
      *             of a banner, as the ignoreChanges option of a content type lists them for versions.
      *             A change of them does not mean that the item was saved after the form was opened.

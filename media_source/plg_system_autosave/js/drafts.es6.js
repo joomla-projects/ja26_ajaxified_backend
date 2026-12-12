@@ -4,10 +4,10 @@
  */
 
 /**
- * Compare two lists of form values.
+ * Compare two lists of form values, or two sets of changes.
  *
- * @param {Array<Array<string>>} left   The first values.
- * @param {Array<Array<string>>} right  The second values.
+ * @param {Array|Object} left   The first values.
+ * @param {Array|Object} right  The second values.
  *
  * @returns {boolean}
  */
@@ -41,16 +41,16 @@ export default class DraftRuntime {
   /**
    * @param {Object}   options
    * @param {Object}   options.configuration  The form configuration, with the draft ID, endpoint and interval.
-   * @param {Function} options.capture        Returns the form values.
-   * @param {Function} options.baseline       Returns the values the form opened with, or null for unsaved values.
+   * @param {Function} options.capture        Returns the changed fields: their names (changed) and values (payload).
+   * @param {Function} options.shown          Returns the values that the form shows.
    * @param {Function} options.onState        Receives the state and the error code.
    */
   constructor({
-    configuration, capture, baseline, onState,
+    configuration, capture, shown, onState,
   }) {
     this.configuration = configuration;
     this.capture = capture;
-    this.baseline = baseline;
+    this.shown = shown;
     this.onState = onState;
     this.timer = null;
     this.deadlineTimer = null;
@@ -158,21 +158,26 @@ export default class DraftRuntime {
 
   /**
    * Autosave at once when the page is left. The requests of the page end with it, so the values of an autosave
-   * that runs are sent again, with the newer values, in a request that outlives the page.
+   * that runs are sent again, with the newer values, in a request that outlives the page. A form that keeps no
+   * values deletes its draft, unless the next page continues it, e.g. after a save that fails.
+   *
+   * @param {boolean} continued  Whether the next page continues the draft of this form.
    */
-  leave() {
+  leave(continued = false) {
     if (this.destroyed) return;
     if (this.inFlight) {
       this.inFlight = null;
       this.pending = true;
     }
     this.hide();
+    // An autosave that hide() sends marks the draft as one that may hold values before the request starts.
+    if (!continued && !this.submitting && !this.mayHaveDraft) this.release();
   }
 
   /**
-   * Throw the work of the form away as the page is left, e.g. when the form is closed: its changes
-   * are not autosaved, and a draft that may hold values gets a revision without values, which is offered no more. The
-   * request outlives the page. A revision, not a removal: an autosave of this form that arrives later is refused.
+   * Throw the work of the form away as the page is left, when the form of a new item is cancelled: its changes are
+   * not autosaved, and its draft is deleted. An autosave of this form that arrives later is refused, as a draft is
+   * never stored again once it is gone.
    */
   abandon() {
     if (this.destroyed) return;
@@ -180,13 +185,17 @@ export default class DraftRuntime {
     this.pending = false;
     this.failed = null;
     this.submitting = true;
-    if (!this.mayHaveDraft) return;
+    this.release();
+  }
+
+  /**
+   * Delete the draft of this form, in a request that outlives the page.
+   */
+  release() {
     this.hidden = true;
-    this.revision += 1;
-    this.request('preserve', { draft_id: this.configuration.draftId, client_revision: this.revision, payload: null })
-      .catch(() => {
-        // The page is gone; a draft that keeps its values is offered as before, until it expires.
-      });
+    this.request('release', { draft_id: this.configuration.draftId }).catch(() => {
+      // The page is gone. A draft without values is never offered, and is deleted when it expires.
+    });
   }
 
   /**
@@ -252,21 +261,21 @@ export default class DraftRuntime {
     // A retry sends the failed values again, or the newer values when the form changed since.
     const snapshot = retry && this.failed && !this.pending
       ? this.failed
-      : { draft_id: this.configuration.draftId, client_revision: this.revision, payload: this.capture() };
+      : { draft_id: this.configuration.draftId, client_revision: this.revision, ...this.capture() };
+    const changes = { changed: snapshot.changed, payload: snapshot.payload };
     if (snapshot.client_revision === this.revision) {
       this.pending = false;
       this.finishedChange = false;
       this.dirtySince = null;
     }
-    if (!retry && this.acknowledged && same(snapshot.payload, this.acknowledged)) {
+    if (!retry && this.acknowledged && same(changes, this.acknowledged)) {
       this.status('preserved');
       return Promise.resolve(false);
     }
-    // The values the form opened with are no unfinished work, for either new or existing items. When the edits
-    // are undone, a stored draft would only repeat them, so a revision without values replaces it. A revision, not
-    // a removal: an earlier autosave that reaches the server later is then refused instead of storing it again.
-    const initial = this.baseline();
-    const undone = initial !== null && same(snapshot.payload, initial);
+    // A form without changed fields has no unfinished work, for either new or existing items. When the edits are
+    // undone, a stored draft would only repeat them, so a revision without values replaces it. A revision, not a
+    // removal: an earlier autosave that reaches the server later is then refused instead of storing it again.
+    const undone = !snapshot.changed.length;
     if (undone && !this.mayHaveDraft) {
       this.status('clean');
       return Promise.resolve(false);
@@ -278,12 +287,12 @@ export default class DraftRuntime {
     this.status('preserving');
     const write = (async () => {
       try {
-        const result = await this.request('preserve', undone ? { ...snapshot, payload: null } : snapshot);
+        const result = await this.request('preserve', undone ? { ...snapshot, payload: null, changed: null } : snapshot);
         if (this.destroyed || this.inFlight !== write) return false;
         this.mayHaveDraft = !undone;
         this.pruned = result.pruned === true;
         this.lastPreserved = undone ? null : result.modified;
-        this.acknowledged = undone ? null : snapshot.payload;
+        this.acknowledged = undone ? null : changes;
         this.status(this.pending ? 'dirty' : (undone ? 'clean' : 'preserved'));
         return !undone;
       } catch (error) {
@@ -313,7 +322,7 @@ export default class DraftRuntime {
     }
     try {
       // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
-      const result = await this.request('detect', { draft_id: this.configuration.draftId, payload: this.capture() });
+      const result = await this.request('detect', { draft_id: this.configuration.draftId, payload: this.shown() });
       if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {
         this.blocked = true;

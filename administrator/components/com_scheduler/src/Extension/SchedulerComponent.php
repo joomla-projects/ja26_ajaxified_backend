@@ -40,12 +40,10 @@ class SchedulerComponent extends MVCComponent implements BootableExtensionInterf
     public function getAutosaveContexts(): array
     {
         return [
-            // The scheduler records each run of a task without saving it. The key of a GET request task is a secret
-            // in a text field, so a draft never stores it.
+            // The scheduler records each run of a task without saving it.
             'com_scheduler.task' => [
-                'scope'   => ['type'],
-                'exclude' => ['params.authKey'],
-                'ignore'  => ['last_exit_code', 'last_execution', 'next_execution', 'times_executed', 'times_failed', 'locked'],
+                'scope'  => ['type'],
+                'ignore' => ['last_exit_code', 'last_execution', 'next_execution', 'times_executed', 'times_failed', 'locked'],
             ],
         ];
     }

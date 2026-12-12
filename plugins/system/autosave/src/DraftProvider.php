@@ -140,7 +140,7 @@ final class DraftProvider
     /**
      * Describe the saved item of a form that is displayed for editing and check the user's access to it.
      *
-     * A draft stores the whole form, except the fields that excludedNames() returns.
+     * A draft stores the fields that the user changed, except the fields that excludedNames() returns.
      *
      * @param   Form    $form  The prepared edit form.
      * @param   object  $item  The form data, holding the ID of a saved item.
@@ -294,7 +294,17 @@ final class DraftProvider
      * Check that the user may keep drafts, and that the item of a displayed form is held for editing, as
      * BaseController::checkEditId() checks it for the edit layout.
      *
-     * A new item has no ID to hold, so like its edit form it is not checked before FormController saves it.
+     * A draft follows the edit form, not the save:
+     * - A new item has no ID to hold. BaseController::checkEditId() lets its edit layout display without
+     *   FormController::allowAdd(), e.g. when the edit URL is opened directly, so the form keeps a draft as well.
+     * - The later requests of a form check only the owner of the draft and the checkout of the item, as
+     *   FormController::save() checks the token and allowSave() but not the held ID.
+     *
+     * allowAdd(), allowEdit() and the access check of the component dispatcher are not repeated here: many
+     * controllers and dispatchers override them, e.g. menu items check the permission of their menu and fields the
+     * component of their context, so a copy of the default checks would refuse users that may save. A draft is never
+     * shown to another user, and its restore submits it to the reload task of the form, so a save after the restore
+     * goes through all checks of the controller.
      *
      * @param   User         $user    The user.
      * @param   string|null  $target  The ID of the item whose form is displayed, or null.

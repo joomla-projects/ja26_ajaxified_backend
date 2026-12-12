@@ -6,9 +6,9 @@ import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
 import DraftRuntime from './drafts.es6.js';
 import {
-  capture, editorContents, excludedBy, formEditors, inEditor, watch,
+  capture, changedFields, editorContents, fieldOf, formEditors, inEditor, matchesFields, replaceFields, watch,
 } from './form-state.es6.js';
-import { compareDraft, restoreForm } from './draft-compare.es6.js';
+import { compareDraft, fieldLabels, restoreForm } from './draft-compare.es6.js';
 import {
   errorMessage, fromTemplate, messageArea, openDrafts,
 } from './draft-dialog.es6.js';
@@ -31,17 +31,21 @@ const EDITORS_SHARE = 20;
 /**
  * Hand a draft to the next form: the draft restored by the reload task of the form, or the draft of a form
  * that is saved. When the save fails, Joomla shows the form again with its values, and that form continues the draft.
+ * The next form opens with the changed fields of the draft, so it also gets their names: it changes them too.
  *
- * @param {Object}  configuration  The form configuration.
- * @param {string}  draftId        The draft.
- * @param {boolean} restored       Whether the draft is restored, rather than saved.
- * @param {number}  [revision]     The revision of the restored draft that was read.
+ * @param {Object}   configuration       The form configuration.
+ * @param {Object}   handover
+ * @param {string}   handover.draftId    The draft.
+ * @param {boolean}  handover.restored   Whether the draft is restored, rather than saved.
+ * @param {number}   handover.revision   The revision of the restored draft that was read, or null.
+ * @param {string[]} handover.changed    The names of the fields that the next form shows changed.
+ * @param {string}   [handover.previous] The draft of the form that restores, whose changes the next form shows too.
+ * @param {Object}   handover.restoredFrom  The drafts that the forms restored, with the revision that was read,
+ *                                          which are kept until the form is saved.
  */
-const handOver = (configuration, draftId, restored, revision = null) => {
+const handOver = (configuration, handover) => {
   try {
-    globalThis.sessionStorage.setItem(HANDOVER, JSON.stringify({
-      context: configuration.context, draftId, restored, revision,
-    }));
+    globalThis.sessionStorage.setItem(HANDOVER, JSON.stringify({ context: configuration.context, ...handover }));
   } catch (error) {
     // Without session storage the draft stays available until it is saved, discarded or expires.
   }
@@ -52,20 +56,24 @@ const handOver = (configuration, draftId, restored, revision = null) => {
  *
  * @param {Object} configuration  The form configuration.
  *
- * @returns {Object|null} The draft ID, whether it was restored, and the revision that was restored.
+ * @returns {Object|null} The handover, as handOver() stores it.
  */
 const takeOver = (configuration) => {
   try {
     const value = JSON.parse(globalThis.sessionStorage.getItem(HANDOVER));
     globalThis.sessionStorage.removeItem(HANDOVER);
-    return value?.context === configuration.context && typeof value.draftId === 'string' ? value : null;
+    const valid = value?.context === configuration.context && typeof value.draftId === 'string'
+      && Array.isArray(value.changed) && value.changed.every((name) => typeof name === 'string')
+      && ['string', 'undefined'].includes(typeof value.previous)
+      && Object.values(value.restoredFrom ?? {}).every((revision) => Number.isInteger(revision));
+    return valid ? value : null;
   } catch (error) {
     return null;
   }
 };
 
 /**
- * Autosave the whole edit form and offer its drafts for comparison, restore or discard.
+ * Autosave the changes of an edit form and offer its drafts for comparison, restore or discard.
  *
  * @param {HTMLFormElement} form           The edit form.
  * @param {Object}          configuration  The form configuration.
@@ -144,8 +152,15 @@ const mountDraftForm = (form, configuration) => {
   // draft of the previous page, which the form offers like any other draft. Without such work, that draft has the
   // values that the form shows, so it is not offered.
   const continued = source !== null;
+  // The fields that the previous page changed: this form shows them changed, so its draft keeps them.
+  const inherited = continued ? handed.changed : [];
+  // The drafts restored into this form, with the revision that was read. They are kept until the form is saved, which
+  // discards them, so that a Cancel offers them again.
+  const restoredFrom = { ...(continued ? handed.restoredFrom : {}) };
+  if (continued && handed.restored) restoredFrom[source] = handed.revision;
   // The fields that the draft never stores are not read, so a change of them alone is not autosaved or compared.
-  const excluded = excludedBy(configuration.excluded || []);
+  const excluded = matchesFields(configuration.excluded || []);
+  const field = fieldOf(configuration.subforms || []);
   // The content of the editors as last read: the values of the other fields are read each time.
   let contents = new Map();
   let editorsRead = 0;
@@ -163,13 +178,26 @@ const mountDraftForm = (form, configuration) => {
   // The form as rendered.
   let initial = read();
   let last = JSON.stringify(initial);
+  /**
+   * Get the changes of the form: the fields that differ from how the form opened, and the fields that the previous
+   * page changed, in the order of the form, with their values. A restore puts only these fields into a form.
+   *
+   * @param {Array<Array<string>>} values  The values of the form.
+   *
+   * @returns {{changed: string[], payload: Array<Array<string>>}}
+   */
+  const changes = (values) => {
+    settleEditors();
+    const names = new Set([...inherited, ...changedFields(initial, values, field)]);
+    const order = [...values, ...initial].map(([name]) => field(name));
+    const changed = [...new Set([...order, ...inherited])].filter((name) => names.has(name));
+    const isChanged = matchesFields(changed);
+    return { changed, payload: values.filter(([name]) => isChanged(name)) };
+  };
   const runtime = new DraftRuntime({
     configuration,
-    capture: read,
-    baseline: () => {
-      settleEditors();
-      return continued ? null : initial;
-    },
+    capture: () => changes(read()),
+    shown: read,
     onState: render,
   });
 
@@ -184,7 +212,7 @@ const mountDraftForm = (form, configuration) => {
     contents.forEach((content, name) => {
       if (started.has(name)) return;
       started.add(name);
-      if (continued || form.elements.namedItem(name)?.id === active) return;
+      if (form.elements.namedItem(name)?.id === active) return;
       initial = initial.map(([field, value]) => [field, field === name ? content : value]);
     });
   };
@@ -265,6 +293,11 @@ const mountDraftForm = (form, configuration) => {
   };
   listen(form, 'change', finished);
   listen(form, 'focusout', finished);
+  // A subform adds, removes and moves its rows without an input or change event, e.g. with its buttons, and reports
+  // a row that it removes before it removes it, so the form is checked after.
+  ['subform-row-add', 'subform-row-remove', 'subform-order-changed'].forEach((type) => {
+    listen(form, type, (event) => setTimeout(() => finished(event), 0));
+  });
 
   // A hidden page can be frozen or closed without notice, so its changes are autosaved at once.
   listen(form.ownerDocument, 'visibilitychange', () => {
@@ -281,7 +314,7 @@ const mountDraftForm = (form, configuration) => {
    * shows its own content, e.g. TinyMCE, whose field holds the content with the indentation of its layout until then.
    * An editor that shows its field, e.g. the editor None or an editor that is toggled off, has no other content.
    */
-  const isEditorField = excludedBy(configuration.editors || []);
+  const isEditorField = matchesFields(configuration.editors || []);
   const editorsShown = () => Array.from(form.elements)
     .filter((element) => element.name && isEditorField(element.name))
     .every((element) => started.has(element.name)
@@ -318,13 +351,21 @@ const mountDraftForm = (form, configuration) => {
       if (event.defaultPrevented && submitted === task) submitted = null;
     }, 0);
     if (event.defaultPrevented || !configuration.saveTasks.includes(task)) return;
-    const hidden = form.ownerDocument.createElement('input');
-    hidden.type = 'hidden';
-    hidden.name = 'autosave[draft_id]';
-    hidden.value = configuration.draftId;
-    hidden.setAttribute('data-draft-metadata', '');
-    form.append(hidden);
-    handOver(configuration, configuration.draftId, false);
+    // The save names the draft of this form, which it closes, and the drafts that this form restored, which it
+    // discards as they were read.
+    const metadata = (name, value) => {
+      const hidden = form.ownerDocument.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = name;
+      hidden.value = value;
+      hidden.setAttribute('data-draft-metadata', '');
+      form.append(hidden);
+    };
+    metadata('autosave[draft_id]', configuration.draftId);
+    Object.entries(restoredFrom).forEach(([id, revision]) => metadata(`autosave[restored][${id}]`, revision));
+    handOver(configuration, {
+      draftId: configuration.draftId, restored: false, revision: null, changed: changes(read()).changed, restoredFrom,
+    });
     runtime.submit(true);
     // A submission that a later listener cancels keeps the form open, so autosave continues.
     setTimeout(() => {
@@ -339,8 +380,9 @@ const mountDraftForm = (form, configuration) => {
   // The drafts of this item from other tabs or visits, newest first.
   let candidates = [];
   let alert = null;
-  // The alert offers drafts when an item is opened. A form that continues a restored draft, or the draft of
-  // a save that failed, is that work, so it offers none.
+  // The alert offers drafts when an item is opened. A form that continues a draft, e.g. a restored draft or the draft of
+  // a save that failed, is that work, so it offers none: the user chose this work. The other drafts are kept and
+  // offered when the item is opened again.
   let dismissed = continued;
   let dialog = null;
   // The actions of the alert buttons, keyed by data-draft-action.
@@ -358,31 +400,45 @@ const mountDraftForm = (form, configuration) => {
     return destroyed ? null : result;
   };
 
-  // Restoring asks first only when it replaces edits in this form or newer saved values of the item.
+  // A restore puts the changed fields of the draft into the form as it is, so the other fields keep their values,
+  // e.g. those that another tab saved since. Restoring asks first only when it replaces edits in this form or newer
+  // saved values of the item, and names the fields that it puts back.
   const restore = async (sourceId, revision) => {
     const result = await readDraft(sourceId, revision);
     if (!result) return;
+    const values = read();
     // PHP drops the fields of a request above its max_input_vars, the task last, so such a restore would show
     // nothing. It is refused, and the draft stays available.
-    const target = restoreForm(form, result.payload, excluded);
+    const target = restoreForm(form, replaceFields(values, result.payload, result.changed), excluded);
     if (target.elements.length > configuration.inputLimit) {
       throw Object.assign(new Error('Too many fields to restore'), { code: 'input_limit' });
     }
     // Autosave counts changes only after the editors have started, so an untouched form is not an edited one.
     const edited = configuration.unsaved || runtime.revision > 0;
     if ((result.conflict || edited) && !(await JoomlaDialog.confirm(
-      Joomla.Text._(result.conflict ? 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT' : 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM'),
+      Joomla.Text._(result.conflict ? 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_CONFLICT' : 'PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM')
+        .replace('%s', fieldLabels(form, result.changed)),
       Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORE_CONFIRM_TITLE'),
     ))) return;
     if (destroyed) return;
-    handOver(configuration, sourceId, true, result.client_revision);
+    // The restored form shows the changes of this form and of the draft, and continues the draft of this form when
+    // it may hold values. A draft without values is deleted as this page is left.
+    const shown = new Set([...changes(values).changed, ...result.changed]);
+    handOver(configuration, {
+      draftId: sourceId,
+      restored: true,
+      revision: result.client_revision,
+      changed: [...shown],
+      previous: runtime.mayHaveDraft ? configuration.draftId : undefined,
+      restoredFrom,
+    });
     form.ownerDocument.body.append(target);
     Joomla.submitform(configuration.reloadTask, target);
   };
 
   const compare = async (sourceId, revision) => {
     const result = await readDraft(sourceId, revision);
-    return result ? compareDraft(form, read(), result.payload) : null;
+    return result ? compareDraft(form, read(), result.payload, result.changed) : null;
   };
 
   /**
@@ -444,7 +500,9 @@ const mountDraftForm = (form, configuration) => {
         throw error;
       }
       if (destroyed) return;
-      candidates = result.candidates.filter((candidate) => candidate.draft_id !== source);
+      // The drafts that this form continues or restored are this work.
+      candidates = result.candidates.filter((candidate) => candidate.draft_id !== source
+        && !Object.hasOwn(restoredFrom, candidate.draft_id));
       showAlert();
     })().finally(() => {
       detection = null;
@@ -532,15 +590,15 @@ const mountDraftForm = (form, configuration) => {
     if (handed.restored) {
       Joomla.renderMessages({ message: [Joomla.Text._('PLG_SYSTEM_AUTOSAVE_RESTORED')] }, undefined, true);
     }
-    // Remove the handed draft only after its values are preserved in this form's draft. A restored draft is
-    // discarded as it was read, as Discard does: if its form is still open in another tab, that tab continues to
-    // autosave, and newer work that it autosaved since the read is kept and offered. The draft of the
-    // previous page is closed, as a save closes it: that page is gone, but an autosave that it sent as it was left can
-    // still arrive, and is refused.
+    // Close the draft of the previous page only after its values are preserved in this form's draft, as a save closes
+    // it: that page is gone, but an autosave that it sent as it was left can still arrive, and is refused. The previous
+    // page of a restore kept its own changes in its own draft, which this form continues too. The restored draft is
+    // kept until this form is saved, see restoredFrom.
     runtime.flush()
       .then((preserved) => {
         if (!preserved) return null;
-        return handed.restored ? runtime.discard(source, handed.revision) : runtime.close(source);
+        const previous = handed.restored ? handed.previous : source;
+        return previous && previous !== configuration.draftId ? runtime.close(previous) : null;
       })
       .catch(() => {
         // The status shows a failed preservation; the restored draft stays available, as does a draft that changed.
@@ -576,13 +634,27 @@ const mountDraftForm = (form, configuration) => {
     // The reload task of the form shows this form again with its values, e.g. after the field type or the category
     // changed, as a failed save does. That form continues the draft of this page.
     const task = submitted;
-    if ((autosaving || runtime.lastPreserved) && task === configuration.reloadTask) {
-      handOver(configuration, configuration.draftId, false);
+    const handing = (autosaving || runtime.lastPreserved) && task === configuration.reloadTask;
+    if (handing) {
+      handOver(configuration, {
+        draftId: configuration.draftId, restored: false, revision: null, changed: changes(read()).changed, restoredFrom,
+      });
     }
-    // Close throws the work of the form away, as FormController::cancel() does with its unsaved values. A close that
-    // a script cancels keeps the draft, and so does leaving the page in any other way, e.g. closing the browser.
-    if (task === configuration.cancelTask) runtime.abandon();
-    else runtime.leave();
+    // Cancel on the form of a new item throws the work of this form away, as FormController::cancel() does with its
+    // unsaved values, and the drafts that it restored are offered again. Close on the form of a saved item, which is
+    // also how the item is checked in, keeps the work, as leaving the page in any other way does, e.g. closing the
+    // browser; a cancel that a script cancels also keeps it. The draft of this form then holds the changes of the
+    // drafts that it restored, so these are discarded, unless the next page continues this form, e.g. after a save.
+    if (task === configuration.cancelTask && configuration.newItem) {
+      runtime.abandon();
+    } else {
+      runtime.leave(handing);
+      if (!handing && !configuration.saveTasks.includes(task) && runtime.mayHaveDraft) {
+        Object.entries(restoredFrom).forEach(([id, revision]) => runtime.discard(id, revision).catch(() => {
+          // The page is gone; a restored draft that changed since it was read keeps its newer work.
+        }));
+      }
+    }
     if (event.persisted) {
       // A page restored from the browser cache has stopped autosaving, and its access may have expired. Load the
       // form again.

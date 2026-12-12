@@ -2,7 +2,7 @@
  * @copyright  (C) 2026 Open Source Matters, Inc. <https://www.joomla.org>
  * @license    GNU General Public License version 2 or later; see LICENSE.txt
  */
-import { isPassword } from './form-state.es6.js';
+import { isPassword, matchesFields } from './form-state.es6.js';
 
 /**
  * Group name and value pairs by name, keeping the submitted order of the values.
@@ -60,6 +60,50 @@ const label = (form, name) => {
 
   return '';
 };
+
+/**
+ * Get the label of a changed field as the form shows it. A field that submits its values below its name, e.g. a
+ * subform, has the label of the outermost control group of its values, as Joomla renders a field with its label in a
+ * control group. A subform without rows is found by its name.
+ *
+ * @param {HTMLFormElement} form   The edit form.
+ * @param {string}          field  The name of the field.
+ *
+ * @returns {string} The label, or the name of a field without a label.
+ */
+const fieldLabel = (form, field) => {
+  const own = label(form, field);
+
+  if (own) {
+    return own;
+  }
+
+  const matches = matchesFields([field]);
+  const element = Array.from(form.elements).find((control) => control.name && matches(control.name))
+    || Array.from(form.querySelectorAll('joomla-field-subform')).find((subform) => subform.getAttribute('name') === field);
+  let group = null;
+
+  for (let node = element?.closest('.control-group'); node && form.contains(node); node = node.parentElement?.closest('.control-group')) {
+    group = node;
+  }
+
+  const copy = group?.querySelector('.control-label')?.cloneNode(true);
+  copy?.querySelectorAll('[aria-hidden="true"]').forEach((mark) => mark.remove());
+
+  return copy?.textContent.trim() || field;
+};
+
+/**
+ * Get the labels of the changed fields, to name them before a restore.
+ *
+ * @param {HTMLFormElement} form    The edit form.
+ * @param {string[]}        fields  The names of the changed fields.
+ *
+ * @returns {string} The labels, separated by commas.
+ */
+export function fieldLabels(form, fields) {
+  return [...new Set(fields.map((field) => fieldLabel(form, field)))].join(', ');
+}
 
 /**
  * Show values as the form does: option text for lists and the label of a choice.
@@ -204,20 +248,24 @@ const message = (document, key) => {
 };
 
 /**
- * Show the fields where the unsaved changes differ from the current form, as the Versions comparison does.
+ * Show where the changed fields of a draft differ from the current form, as the Versions comparison does. A restore
+ * puts only these fields into the form, so the other fields are not shown.
  *
  * @param {HTMLFormElement}      form     The edit form.
  * @param {Array<Array<string>>} current  The current form values.
- * @param {Array<Array<string>>} draft    The draft values.
+ * @param {Array<Array<string>>} draft    The values of the changed fields of the draft.
+ * @param {string[]}             fields   The names of the changed fields of the draft.
  *
  * @returns {HTMLElement}
  */
-export function compareDraft(form, current, draft) {
+export function compareDraft(form, current, draft, fields) {
   const document = form.ownerDocument;
-  const currentValues = group(current);
+  const changed = matchesFields(fields);
+  const currentValues = group(current.filter(([name]) => changed(name)));
   const draftValues = group(draft);
   const names = [...new Set([...draftValues.keys(), ...currentValues.keys()])];
   const rows = [];
+  const shown = [];
 
   names.forEach((name) => {
     const currentValue = currentValues.get(name) || [];
@@ -237,7 +285,23 @@ export function compareDraft(form, current, draft) {
       right = draftValue.join(', ');
     }
 
+    shown.push(name);
     rows.push(row(document, label(form, name) || name, [left, right, difference(document, left, right)]));
+  });
+
+  // A field whose values differ only in their order, e.g. a subform whose rows were moved, has the same values under
+  // each name, so it is shown as a whole: its values in the order of the form. A subform also submits its own name
+  // without a value, so that it is saved empty without rows, which shows nothing.
+  fields.forEach((field) => {
+    const matches = matchesFields([field]);
+    const ordered = (pairs) => pairs.filter(([name, value]) => matches(name) && !(name === field && value === ''))
+      .map(([, value]) => value).join(', ');
+    const left = ordered(current);
+    const right = ordered(draft);
+
+    if (left !== right && !shown.some((name) => matches(name))) {
+      rows.push(row(document, fieldLabel(form, field), [left, right, difference(document, left, right)]));
+    }
   });
 
   if (!rows.length) {
@@ -253,17 +317,18 @@ export function compareDraft(form, current, draft) {
 }
 
 /**
- * Build the form that submits draft values to the reload task of the edit form, which shows them without saving.
+ * Build the form that submits values to the reload task of the edit form, which shows them without saving: the
+ * values of the form, with the changed fields of a draft.
  *
  * The control fields of the edit form are kept, such as the form token and the return URL. The values that a draft
  * never stores are kept as the form shows them: passwords, e.g. a saved API key, which a save would otherwise clear,
  * and the excluded fields, e.g. the counters of a banner, which the reload task would otherwise show empty. Such a
- * value in a subform row that the draft does not have is left out with its row. The task field comes last, as
+ * value in a subform row that the values do not have is left out with its row. The task field comes last, as
  * Joomla.submitform() sets it.
  *
  * @param {HTMLFormElement}      form      The edit form.
- * @param {Array<Array<string>>} pairs     The draft values.
- * @param {Function}             excluded  Whether a submitted name is excluded, as excludedBy() returns it.
+ * @param {Array<Array<string>>} pairs     The values to show.
+ * @param {Function}             excluded  Whether a submitted name is excluded, as matchesFields() returns it.
  *
  * @returns {HTMLFormElement} The form, not yet in the document.
  */

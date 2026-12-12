@@ -24,7 +24,12 @@ use Joomla\Plugin\System\Autosave\Exception\AutosaveException;
 // phpcs:enable PSR1.Files.SideEffects
 
 /**
- * The values of a whole edit form, stored as the name and value pairs the browser submits.
+ * The values of an edit form, as the name and value pairs the browser submits.
+ *
+ * A draft stores the fields that the user changed, with their values. A field is changed as a whole: a field that
+ * submits several values, e.g. a list of checkboxes, with all of them, and a subform with all of its rows, whose
+ * order the user can change without changing their names. A changed field without values, e.g. a checkbox that is
+ * unchecked, is named in the draft without values.
  *
  * @since  __DEPLOY_VERSION__
  */
@@ -39,9 +44,13 @@ final class DraftPayload
     private const MAX_NAME_LENGTH = 1024;
 
     /**
-     * Get the names of the form fields whose values are never stored in a draft: password and file fields, and the
-     * permissions, which Joomla shows and saves from the rules of the asset, also in subforms. In a name, [] stands
-     * for any row of a repeatable subform.
+     * Get the names of the form fields whose values are never stored in a draft, also in subforms. In a name, []
+     * stands for any row of a repeatable subform.
+     *
+     * - Password and file fields.
+     * - The permissions, which Joomla shows and saves from the rules of the asset.
+     * - Fields with the attribute autosave="false", e.g. the API key of an extension in a text field. The attribute
+     *   is read from the form XML, so an extension also sets it on the fields that it adds to another form.
      *
      * @param   Form  $form  The prepared edit form.
      *
@@ -51,7 +60,8 @@ final class DraftPayload
      */
     public static function excludedNames(Form $form): array
     {
-        $sensitive = static fn (string $class): bool => is_a($class, PasswordField::class, true) || is_a($class, FileField::class, true)
+        $sensitive = static fn (string $class, \SimpleXMLElement $element): bool => (string) $element['autosave'] === 'false'
+            || is_a($class, PasswordField::class, true) || is_a($class, FileField::class, true)
             || is_a($class, RulesField::class, true);
 
         return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $sensitive, true)));
@@ -69,22 +79,38 @@ final class DraftPayload
      */
     public static function editorNames(Form $form): array
     {
-        $editor = static fn (string $class): bool => is_a($class, EditorField::class, true);
+        $editor = static fn (string $class, \SimpleXMLElement $element): bool => is_a($class, EditorField::class, true);
 
         return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $editor, false)));
+    }
+
+    /**
+     * Get the names of the subforms of a form that are not in another subform. Such a subform is changed as a whole.
+     *
+     * @param   Form  $form  The prepared edit form.
+     *
+     * @return  string[]
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public static function subformNames(Form $form): array
+    {
+        $subform = static fn (string $class, \SimpleXMLElement $element): bool => is_a($class, SubformField::class, true);
+
+        return array_values(array_unique(self::fieldNames($form, $form->getFormControl(), [], $subform, false)));
     }
 
     /**
      * Get the names of the fields of a form or a subform whose class matches.
      *
      * A subform is read as SubformField::filter() reads it, through SubformField::loadSubForm(), so inline and
-     * external (formsource) subforms are both read. A subform that cannot be read, or that contains itself, is
-     * named as a whole when it may hold such fields.
+     * external (formsource) subforms are both read. A subform that is wanted itself, cannot be read, or contains
+     * itself, is named as a whole when it may hold such fields.
      *
      * @param   Form      $form     The form or subform.
      * @param   string    $control  The name that the names of its fields start with.
      * @param   string[]  $sources  The sources of the subforms that contain this form.
-     * @param   callable  $matches  Whether a field class is wanted.
+     * @param   callable  $matches  Whether a field is wanted, given its class and its XML element.
      * @param   boolean   $whole    Whether a subform that cannot be read is named as a whole.
      *
      * @return  string[]
@@ -99,9 +125,10 @@ final class DraftPayload
         // subforms are read with their subform.
         foreach ($form->getXml()->xpath('//field[not(ancestor::field)]') ?: [] as $element) {
             $class   = FormHelper::loadFieldClass((string) $element['type'] ?: 'text');
-            $subform = $class && is_a($class, SubformField::class, true);
+            $wanted  = $matches($class ?: '', $element);
+            $subform = !$wanted && $class && is_a($class, SubformField::class, true);
 
-            if (!$subform && (!$class || !$matches($class))) {
+            if (!$subform && !$wanted) {
                 continue;
             }
 
@@ -168,12 +195,7 @@ final class DraftPayload
             throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
         }
 
-        // An excluded name also excludes the values submitted below it, and its [] matches any subform row.
-        $patterns = array_map(
-            static fn (string $name): string => str_replace('\\[\\]', '\\[[^\\[\\]]*\\]', preg_quote($name, '~')),
-            $excluded
-        );
-        $excludedPattern = $patterns ? '~^(?:' . implode('|', $patterns) . ')(?:\\[|$)~D' : null;
+        $excludedPattern = self::pattern($excluded);
         $pairs           = [];
 
         foreach ($payload as $pair) {
@@ -194,5 +216,93 @@ final class DraftPayload
         }
 
         return $pairs;
+    }
+
+    /**
+     * Check the names of the changed fields that the browser sent with their values, and remove the names of the
+     * fields whose values are never stored.
+     *
+     * Every value belongs to a changed field: its name is the name of the field, or is submitted below it, as the
+     * values of a subform are.
+     *
+     * @param   mixed     $changed   The names sent by the browser, in the order of the form.
+     * @param   array     $pairs     The values, as normalize() returns them.
+     * @param   string[]  $excluded  The names of fields whose values are never stored, as excludedNames() returns them.
+     *
+     * @return  string[]
+     *
+     * @throws  AutosaveException
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public static function changedFields(mixed $changed, array $pairs, array $excluded): array
+    {
+        $limit = (int) \ini_get('max_input_vars') ?: 1000;
+
+        if (
+            !\is_array($changed) || !array_is_list($changed) || $changed === [] || \count($changed) > $limit
+            || \count(array_unique($changed, SORT_REGULAR)) !== \count($changed)
+        ) {
+            throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
+        }
+
+        foreach ($changed as $name) {
+            if (!\is_string($name) || \strlen($name) > self::MAX_NAME_LENGTH || preg_match('/^jform(?:\[[^\[\]]*\])+$/D', $name) !== 1) {
+                throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
+            }
+        }
+
+        $excludedPattern = self::pattern($excluded);
+        $fields          = array_values(array_filter(
+            $changed,
+            static fn (string $name): bool => $excludedPattern === null || preg_match($excludedPattern, $name) === 0
+        ));
+
+        if ($fields === [] || \count(self::select($pairs, $fields)) !== \count($pairs)) {
+            throw new AutosaveException('invalid_payload', 'The draft values are invalid.');
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Get the values of some fields, in the order of the form.
+     *
+     * @param   array     $pairs   The values of a form, as normalize() returns them.
+     * @param   string[]  $fields  The names of the fields, as changedFields() returns them.
+     *
+     * @return  array  A list of [name, value] pairs.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public static function select(array $pairs, array $fields): array
+    {
+        $pattern = self::pattern($fields);
+
+        return $pattern === null ? [] : array_values(array_filter($pairs, static fn (array $pair): bool => preg_match($pattern, $pair[0]) === 1));
+    }
+
+    /**
+     * Get a pattern for the values of some fields: a name matches its own values and the values submitted below it,
+     * and [] in a name matches any row of a repeatable subform.
+     *
+     * @param   string[]  $names  The names, e.g. jform[params][hideitems].
+     *
+     * @return  string|null  The pattern, or null when there are no names.
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    private static function pattern(array $names): ?string
+    {
+        if ($names === []) {
+            return null;
+        }
+
+        $patterns = array_map(
+            static fn (string $name): string => str_replace('\\[\\]', '\\[[^\\[\\]]*\\]', preg_quote($name, '~')),
+            $names
+        );
+
+        return '~^(?:' . implode('|', $patterns) . ')(?:\\[|$)~D';
     }
 }

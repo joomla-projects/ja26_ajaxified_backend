@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
   `client_revision` bigint unsigned NOT NULL DEFAULT 0,
   `saved` tinyint NOT NULL DEFAULT 0,
   `payload` mediumtext DEFAULT NULL,
+  `changed_fields` text DEFAULT NULL,
   `payload_digest` char(64) DEFAULT NULL,
   `created` datetime NOT NULL,
   `modified` datetime NOT NULL,
