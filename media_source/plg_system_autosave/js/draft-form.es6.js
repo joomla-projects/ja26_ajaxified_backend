@@ -336,7 +336,13 @@ const mountDraftForm = (form, configuration) => {
     if (shown || editorChecks >= 50) showEditors();
     if ((waiting || !shown) && editorChecks < 50) setTimeout(awaitEditors, 200);
   };
-  awaitEditors();
+  // A form without editor fields has no editor to wait for. The checks of the form settle an editor that starts later
+  // before they compare the values, so they need no looking for editors here.
+  if ((configuration.editors || []).length) {
+    awaitEditors();
+  } else {
+    showEditors();
+  }
 
   // Joomla.submitform produces a submit event. The save closes this draft, which the request names.
   const removeMetadata = () => form.querySelectorAll('[data-draft-metadata]').forEach((element) => element.remove());

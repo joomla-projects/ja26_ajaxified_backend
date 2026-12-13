@@ -70,7 +70,6 @@ export default class DraftRuntime {
     this.inFlight = null;
     this.requests = new Set();
     this.destroyed = false;
-    this.epoch = 0;
     this.blocked = false;
     this.state = 'clean';
     this.code = null;
@@ -316,14 +315,14 @@ export default class DraftRuntime {
   }
 
   async candidates() {
-    const { epoch, revision } = this;
+    const { revision } = this;
     if (!this.pending && !this.inFlight && !this.failed && !this.blocked && !this.lastPreserved) {
       this.status('detecting');
     }
     try {
       // The values that the form shows: a draft with these values holds nothing to restore, so it is not offered.
       const result = await this.request('detect', { draft_id: this.configuration.draftId, payload: this.shown() });
-      if (this.destroyed || epoch !== this.epoch) throw new DOMException('Disposed detection', 'AbortError');
+      if (this.destroyed) throw new DOMException('Disposed detection', 'AbortError');
       if (result.conflict && revision === this.revision && !this.inFlight && !this.failed && !this.blocked) {
         this.blocked = true;
         this.status('conflict');
@@ -332,7 +331,7 @@ export default class DraftRuntime {
       }
       return result;
     } catch (error) {
-      if (!this.destroyed && epoch === this.epoch && this.state === 'detecting') {
+      if (!this.destroyed && this.state === 'detecting') {
         this.status(RETRYABLE.includes(error.code) ? 'offline' : 'unavailable', error.code);
       }
       throw error;
@@ -393,7 +392,6 @@ export default class DraftRuntime {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.epoch += 1;
     this.stopTimers();
     this.requests.forEach((controller) => controller.abort());
     this.requests.clear();
