@@ -366,13 +366,13 @@ export default class DraftRuntime {
 
   /**
    * Close the draft of the page that this form continues, as a save closes it, so that an autosave of that page
-   * that arrives later cannot store it again.
+   * that arrives later cannot store it again. The server closes it only when it belongs to the item of this form.
    *
    * @param {string} id  The draft of the previous page.
    */
   async close(id) {
     try {
-      await this.request('close', { draft_id: id });
+      await this.request('close', { draft_id: this.configuration.draftId, source_id: id });
     } catch (error) {
       // A draft that is gone or has expired cannot be stored again either.
       if (!['draft_not_found', 'draft_expired'].includes(error.code)) throw error;

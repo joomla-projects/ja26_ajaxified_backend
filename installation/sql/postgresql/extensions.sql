@@ -880,6 +880,7 @@ CREATE TABLE IF NOT EXISTS "#__autosave_drafts" (
   CONSTRAINT "#__autosave_drafts_idx_draft_id" UNIQUE ("draft_id")
 );
 CREATE INDEX "#__autosave_drafts_idx_owner_id" ON "#__autosave_drafts" ("owner_id","context","target_id");
+CREATE INDEX "#__autosave_drafts_idx_item" ON "#__autosave_drafts" ("context","target_id");
 CREATE INDEX "#__autosave_drafts_idx_expires" ON "#__autosave_drafts" ("expires");
 
 -- --------------------------------------------------------

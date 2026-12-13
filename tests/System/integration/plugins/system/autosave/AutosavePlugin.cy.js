@@ -169,6 +169,9 @@ describe('Test that the autosave system plugin', () => {
     cy.get('#jform_metadesc').should('have.value', 'Unsaved new article');
     rememberDraft();
     cy.wait('@preserveDraft').its('response.body.success').should('equal', true);
+    // The restored form detects the drafts once it keeps its values. Its detection is waited for here, so that the wait
+    // for the detection of the next form cannot receive it instead when it is sent just before the Cancel.
+    cy.wait('@detectDraft');
     // Cancel throws away only the work of the form that is cancelled, so the restored draft is offered again.
     cy.clickToolbarButton('Cancel');
     cy.window().then((win) => win.sessionStorage.clear());

@@ -4,14 +4,14 @@
  */
 import { JoomlaEditor } from 'editor-api';
 import JoomlaDialog from 'joomla.dialog';
-import DraftRuntime from './drafts.es6.js';
+import DraftRuntime from './src/drafts.es6.js';
 import {
   capture, changedFields, editorContents, fieldOf, formEditors, inEditor, matchesFields, replaceFields, watch,
-} from './form-state.es6.js';
-import { compareDraft, fieldLabels, restoreForm } from './draft-compare.es6.js';
+} from './src/form-state.es6.js';
+import { compareDraft, fieldLabels, restoreForm } from './src/draft-compare.es6.js';
 import {
   errorMessage, fromTemplate, messageArea, openDrafts,
-} from './draft-dialog.es6.js';
+} from './src/draft-dialog.es6.js';
 
 /** Session storage key of the draft that a page hands to the form it submits to. */
 const HANDOVER = 'plg_system_autosave.handover';
@@ -528,8 +528,8 @@ const mountDraftForm = (form, configuration) => {
         compare: (id) => compare(id, shown.get(id)),
         restore: (id) => restore(id, shown.get(id)),
         discard: (id) => runtime.discard(id, shown.get(id)),
-        // A draft that changed since it was listed is offered as it is now.
-        refresh: () => refresh(),
+        // A draft that changed since it was listed is offered as it is now. Detection shows its own status.
+        refresh: () => refresh().catch(() => {}),
       },
       onChange: (remaining) => {
         candidates = candidates.filter((candidate) => remaining.some((entry) => entry.id === candidate.draft_id));
@@ -643,13 +643,15 @@ const mountDraftForm = (form, configuration) => {
     // Cancel on the form of a new item throws the work of this form away, as FormController::cancel() does with its
     // unsaved values, and the drafts that it restored are offered again. Close on the form of a saved item, which is
     // also how the item is checked in, keeps the work, as leaving the page in any other way does, e.g. closing the
-    // browser; a cancel that a script cancels also keeps it. The draft of this form then holds the changes of the
-    // drafts that it restored, so these are discarded, unless the next page continues this form, e.g. after a save.
+    // browser; a cancel that a script cancels also keeps it. Once the server acknowledged an autosave of this form, its
+    // draft holds the changes of the drafts that it restored, as every autosave of this form names their fields, so
+    // these are discarded, unless the next page continues this form, e.g. after a save. An autosave that was only sent,
+    // or that the server refused, may have stored nothing, so the restored drafts then keep their changes.
     if (task === configuration.cancelTask && configuration.newItem) {
       runtime.abandon();
     } else {
       runtime.leave(handing);
-      if (!handing && !configuration.saveTasks.includes(task) && runtime.mayHaveDraft) {
+      if (!handing && !configuration.saveTasks.includes(task) && runtime.lastPreserved !== null) {
         Object.entries(restoredFrom).forEach(([id, revision]) => runtime.discard(id, revision).catch(() => {
           // The page is gone; a restored draft that changed since it was read keeps its newer work.
         }));

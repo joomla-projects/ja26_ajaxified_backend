@@ -104,10 +104,11 @@ final class DraftService
     public function execute(string $operation, array $request, User $user, Date $now): array
     {
         $keys = match ($operation) {
-            'preserve'                   => ['draft_id', 'client_revision', 'payload', 'changed'],
-            'read', 'discard'            => ['draft_id', 'source_id', 'client_revision'],
-            'detect', 'close', 'release' => ['draft_id'],
-            default                      => throw new \InvalidArgumentException('Unsupported draft operation.'),
+            'preserve'          => ['draft_id', 'client_revision', 'payload', 'changed'],
+            'read', 'discard'   => ['draft_id', 'source_id', 'client_revision'],
+            'close'             => ['draft_id', 'source_id'],
+            'detect', 'release' => ['draft_id'],
+            default             => throw new \InvalidArgumentException('Unsupported draft operation.'),
         };
 
         // Detection may send the values that the form shows.
@@ -130,12 +131,6 @@ final class DraftService
             throw new \InvalidArgumentException('Invalid draft revision.');
         }
 
-        if ($operation === 'discard') {
-            $this->store->discard($owner, $request['source_id'], $request['client_revision'], $request['draft_id'], $now);
-
-            return [];
-        }
-
         // A form whose page is left deletes its own draft, also when the draft has expired.
         if ($operation === 'release') {
             $this->store->release($owner, $request['draft_id']);
@@ -143,12 +138,26 @@ final class DraftService
             return [];
         }
 
+        // The draft of the form that asks.
         $draft = $this->store->read($owner, $request['draft_id'], $now);
 
+        if ($operation === 'discard') {
+            $this->store->discard($draft, $request['source_id'], $request['client_revision'], $now);
+
+            return [];
+        }
+
         // A form that continues the draft of its previous page, e.g. after the reload task, closes that draft as a
-        // save does. An autosave that the page sent before it was left and that arrives later is then refused.
+        // save does. An autosave that the page sent before it was left and that arrives later is then refused. The
+        // previous page edited the same item, so a draft of another item, e.g. named by an outdated handover, stays.
         if ($operation === 'close') {
-            $this->store->close($draft, $now);
+            $previous = $this->store->read($owner, $request['source_id'], $now);
+
+            if (!DraftStore::isSameItem($previous, $draft)) {
+                throw new AutosaveException('scope_conflict', 'The draft does not belong to this form.');
+            }
+
+            $this->store->close($previous, $now);
 
             return [];
         }
@@ -198,10 +207,7 @@ final class DraftService
 
         $source = $this->store->read($owner, $request['source_id'], $now);
 
-        if (
-            $source['context'] !== $draft['context'] || $source['target_id'] !== $draft['target_id']
-            || $source['scope'] !== $draft['scope']
-        ) {
+        if (!DraftStore::isSameItem($source, $draft)) {
             throw new AutosaveException('scope_conflict', 'The draft does not belong to this form.');
         }
 
@@ -282,15 +288,8 @@ final class DraftService
             }
 
             try {
-                // A restore reads drafts of the same item, and of the same place for a new item.
-                $restored = $this->store->read($owner, $source, $now);
-
-                if (
-                    $restored['context'] === $draft['context'] && $restored['target_id'] === $draft['target_id']
-                    && $restored['scope'] === $draft['scope']
-                ) {
-                    $this->store->discard($owner, $source, (int) $revision, $id, $now);
-                }
+                // A restore reads drafts of the same item, and of the same place for a new item, which discard() checks.
+                $this->store->discard($draft, $source, (int) $revision, $now);
             } catch (AutosaveException) {
                 // A draft that is gone, expired or changed since it was read keeps what it holds.
             }

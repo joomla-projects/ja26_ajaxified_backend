@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS "#__autosave_drafts" (
   CONSTRAINT "#__autosave_drafts_idx_draft_id" UNIQUE ("draft_id")
 );
 CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_owner_id" ON "#__autosave_drafts" ("owner_id","context","target_id");
+CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_item" ON "#__autosave_drafts" ("context","target_id");
 CREATE INDEX IF NOT EXISTS "#__autosave_drafts_idx_expires" ON "#__autosave_drafts" ("expires");
 
 INSERT INTO "#__extensions" ("package_id", "name", "type", "element", "folder", "client_id", "enabled", "access", "protected", "locked", "manifest_cache", "params", "custom_data", "ordering", "state")
@@ -39,4 +40,5 @@ WHERE NOT EXISTS (SELECT * FROM "#__extensions" e WHERE e."type" = 'plugin' AND 
 
 -- add post-installation message for autosave
 INSERT INTO "#__postinstall_messages" ("extension_id", "title_key", "description_key", "action_key", "language_extension", "language_client_id", "type", "action_file", "action", "condition_file", "condition_method", "version_introduced", "enabled")
-SELECT "extension_id", 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_TITLE', 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_BODY', '', 'plg_system_autosave', 1, 'message', '', '', '', '', '6.3.0', 1 FROM "#__extensions" WHERE "name" = 'files_joomla';
+SELECT "extension_id", 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_TITLE', 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_BODY', '', 'plg_system_autosave', 1, 'message', '', '', '', '', '6.3.0', 1 FROM "#__extensions" WHERE "name" = 'files_joomla'
+AND NOT EXISTS (SELECT * FROM "#__postinstall_messages" m WHERE m."title_key" = 'PLG_SYSTEM_AUTOSAVE_POSTINSTALL_TITLE');

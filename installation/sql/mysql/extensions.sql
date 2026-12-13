@@ -917,6 +917,7 @@ CREATE TABLE IF NOT EXISTS `#__autosave_drafts` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_autosave_draft_public` (`draft_id`),
   KEY `idx_autosave_draft_owner` (`owner_id`,`context`,`target_id`),
+  KEY `idx_autosave_draft_item` (`context`,`target_id`),
   KEY `idx_autosave_draft_expiry` (`expires`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 DEFAULT COLLATE=utf8mb4_unicode_ci;
 

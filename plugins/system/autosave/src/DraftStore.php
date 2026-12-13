@@ -153,8 +153,9 @@ final class DraftStore
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('payload') . ' IS NULL')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
-            ->bind(':owner', $owner, ParameterType::INTEGER);
-        $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS - 1, self::MAX_OWNER_ROWS)->loadColumn();
+            ->bind(':owner', $owner, ParameterType::INTEGER)
+            ->setLimit(self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS - 1);
+        $older = $this->db->setQuery($query)->loadColumn();
 
         if ($older !== []) {
             $query = $this->db->createQuery()
@@ -229,11 +230,12 @@ final class DraftStore
             ->where($this->db->quoteName('draft_id') . ' <> :draft')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
             ->bind(':now', $instant)
-            ->bind(':draft', $draft['draft_id']);
+            ->bind(':draft', $draft['draft_id'])
+            ->setLimit(self::MAX_OWNER_ROWS);
 
         $headers = [];
 
-        foreach ($this->db->setQuery($query, 0, self::MAX_OWNER_ROWS)->loadAssocList() as $row) {
+        foreach ($this->db->setQuery($query)->loadAssocList() as $row) {
             $values = $row['payload_digest'];
             $fields = json_decode($row['changed_fields'], true, 32, JSON_THROW_ON_ERROR);
 
@@ -367,10 +369,12 @@ final class DraftStore
      * offered no more, and is deleted when the page of its form is left or when it expires. A draft that changed since
      * it was read or listed holds newer work, so it keeps its values.
      *
-     * @param   integer  $owner     The user ID of the owner.
+     * A form discards only drafts of its own item, as it lists only those. A draft of another item is treated as
+     * missing.
+     *
+     * @param   array    $draft     The draft of the form that asks, which keeps its values.
      * @param   string   $id        The draft ID.
      * @param   integer  $revision  The revision of the draft that was read or listed.
-     * @param   string   $keep      The draft of the form that asks, which keeps its values.
      * @param   Date     $now       The current time.
      *
      * @return  void
@@ -379,11 +383,12 @@ final class DraftStore
      *
      * @since   __DEPLOY_VERSION__
      */
-    public function discard(int $owner, string $id, int $revision, string $keep, Date $now): void
+    public function discard(array $draft, string $id, int $revision, Date $now): void
     {
-        $row = $this->load($owner, $id);
+        $owner = (int) $draft['owner_id'];
+        $row   = $this->load($owner, $id);
 
-        if ($row === null || $row['payload_digest'] === null || $id === $keep) {
+        if ($row === null || $row['payload_digest'] === null || $id === $draft['draft_id'] || !self::isSameItem($row, $draft)) {
             throw new AutosaveException('draft_not_found', 'The draft was not found.');
         }
 
@@ -418,7 +423,7 @@ final class DraftStore
             ->where($this->db->quoteName('draft_id') . ' <> :keep')
             ->bind(':expires', $expires)
             ->bind(':digest', $row['payload_digest'])
-            ->bind(':keep', $keep);
+            ->bind(':keep', $draft['draft_id']);
         $this->db->setQuery($query)->execute();
     }
 
@@ -428,6 +433,9 @@ final class DraftStore
      * Drafts without values, e.g. of forms that are open but unchanged, do not count against the limit, so opening
      * forms never removes unsaved work. They have their own limit, see open(). Drafts with the same values as the draft
      * just written are kept: find() lists them once, and each can be the draft of a form that is still open.
+     *
+     * The draft just written is never deleted, also when other drafts were changed in the same second: it counts
+     * against the limit, and only the other drafts are ordered by their last change.
      *
      * @param   array  $row  The draft after the write, as preserve() returns it.
      *
@@ -439,14 +447,18 @@ final class DraftStore
     {
         $deleted = false;
         $owner   = (int) $row['owner_id'];
+        $kept    = $row['payload'] === null ? self::MAX_OWNER_ROWS : self::MAX_OWNER_ROWS - 1;
         $query   = $this->db->createQuery()
             ->select($this->db->quoteName(['draft_id', 'client_revision']))
             ->from($this->db->quoteName('#__autosave_drafts'))
             ->where($this->db->quoteName('owner_id') . ' = :owner')
             ->where($this->db->quoteName('payload') . ' IS NOT NULL')
+            ->where($this->db->quoteName('draft_id') . ' <> :draft')
             ->order($this->db->quoteName('modified') . ' DESC, ' . $this->db->quoteName('draft_id'))
-            ->bind(':owner', $owner, ParameterType::INTEGER);
-        $older = $this->db->setQuery($query, self::MAX_OWNER_ROWS, self::MAX_OWNER_ROWS)->loadAssocList();
+            ->bind(':owner', $owner, ParameterType::INTEGER)
+            ->bind(':draft', $row['draft_id'])
+            ->setLimit(self::MAX_OWNER_ROWS, $kept);
+        $older = $this->db->setQuery($query)->loadAssocList();
 
         if ($older !== []) {
             // Each draft is deleted at the revision it was selected with: a form that autosaved it since, e.g. in
@@ -660,6 +672,22 @@ final class DraftStore
         }
 
         return $query;
+    }
+
+    /**
+     * Whether two drafts belong to the same owner and item: the same saved item, or for a new item the same place.
+     *
+     * @param   array  $draft  A draft, as read() returns it.
+     * @param   array  $other  Another draft, as read() returns it.
+     *
+     * @return  boolean
+     *
+     * @since   __DEPLOY_VERSION__
+     */
+    public static function isSameItem(array $draft, array $other): bool
+    {
+        return (int) $draft['owner_id'] === (int) $other['owner_id'] && $draft['context'] === $other['context']
+            && $draft['target_id'] === $other['target_id'] && $draft['scope'] === $other['scope'];
     }
 
     /**

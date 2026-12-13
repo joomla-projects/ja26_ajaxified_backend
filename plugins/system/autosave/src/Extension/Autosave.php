@@ -372,8 +372,15 @@ final class Autosave extends CMSPlugin implements SubscriberInterface
     {
         $userId = ArrayHelper::getValue($event->getUser(), 'id', 0, 'int');
 
-        if ($event->getDeletingResult() && $userId > 0) {
+        if (!$event->getDeletingResult() || $userId <= 0) {
+            return;
+        }
+
+        // A failure never changes the deletion of the user. The drafts of the user then expire.
+        try {
             $this->drafts()->deleteOwner($userId);
+        } catch (\Throwable $exception) {
+            $this->getApplication()->getLogger()->warning('Optional draft deletion failed.', ['exception_class' => $exception::class]);
         }
     }
 
