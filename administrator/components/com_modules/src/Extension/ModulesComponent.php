@@ -20,9 +20,7 @@ use Joomla\Component\Modules\Administrator\Service\HTML\Modules;
 use Joomla\Database\DatabaseInterface;
 use Psr\Container\ContainerInterface;
 
-// phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
-// phpcs:enable PSR1.Files.SideEffects
 
 /**
  * Component class for com_modules

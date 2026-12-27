@@ -17,7 +17,10 @@ use Joomla\CMS\Cache\Exception\UnsupportedCacheException;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Event\Application\AfterSaveConfigurationEvent;
 use Joomla\CMS\Event\Application\BeforeSaveConfigurationEvent;
+use Joomla\CMS\Extension\ExtensionHelper;
 use Joomla\CMS\Factory;
+use Joomla\CMS\Form\Form;
+use Joomla\CMS\HTML\HTMLHelper;
 use Joomla\CMS\Language\LanguageFactoryAwareInterface;
 use Joomla\CMS\Language\LanguageFactoryAwareTrait;
 use Joomla\CMS\Language\Text;
@@ -27,6 +30,7 @@ use Joomla\CMS\Mail\MailerFactoryAwareInterface;
 use Joomla\CMS\Mail\MailerFactoryAwareTrait;
 use Joomla\CMS\Mail\MailTemplate;
 use Joomla\CMS\MVC\Model\FormModel;
+use Joomla\CMS\Router\Route;
 use Joomla\CMS\Table\Asset;
 use Joomla\CMS\Table\Extension;
 use Joomla\CMS\Uri\Uri;
@@ -42,9 +46,7 @@ use Joomla\Registry\Registry;
 use Joomla\Utilities\ArrayHelper;
 use PHPMailer\PHPMailer\Exception as phpMailerException;
 
-// phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
-// phpcs:enable PSR1.Files.SideEffects
 
 /**
  * Model for the global configuration
@@ -62,7 +64,7 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
      * @var    array
      * @since  3.9.23
      */
-    private $protectedConfigurationFields = ['password', 'secret', 'smtppass', 'smtp_oauth2_client_secret', 'smtp_oauth2_refresh_token', 'redis_server_auth', 'session_redis_server_auth'];
+    private $protectedConfigurationFields = ['password', 'secret', 'smtppass', 'smtp_oauth2_client_secret', 'smtp_oauth2_refresh_token', 'redis_server_auth', 'session_redis_server_auth', 'proxy_pass'];
 
     /**
      * Method to get a form object.
@@ -78,6 +80,20 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
     public function getForm($data = [], $loadData = true)
     {
         return $this->loadForm('com_config.application', 'application', ['control' => 'jform', 'load_data' => $loadData]);
+    }
+
+    /**
+     * Method to get the names of the protected password fields of the configuration.
+     *
+     * The values of these fields must never be returned to a client.
+     *
+     * @return  string[]  The names of the protected configuration fields.
+     *
+     * @since   6.2.1
+     */
+    public function getProtectedConfigurationFields(): array
+    {
+        return $this->protectedConfigurationFields;
     }
 
     /**
@@ -127,6 +143,30 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
         }
 
         return $data;
+    }
+
+    /**
+     * Method to allow derived classes to preprocess the form.
+     *
+     * @param   Form    $form   A Form object.
+     * @param   mixed   $data   The data expected for the form.
+     * @param   string  $group  The name of the plugin group to import (defaults to "content").
+     *
+     * @return  void
+     *
+     * @see     FormField
+     * @since   4.0.0
+     * @throws  \Exception if there is an error in the form event.
+     */
+    protected function preprocessForm(Form $form, $data, $group = 'content')
+    {
+        $config = $this->getData();
+
+        if (!empty($config['smtp_oauth2_refresh_token'])) {
+            $form->setFieldAttribute('smtp_oauth2_auth_wizard', 'refreshToken', 'true');
+        }
+
+        parent::preprocessForm($form, $data, $group);
     }
 
     /**
@@ -267,6 +307,21 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
     }
 
     /**
+     * Get the ID of the System - SEF plugin.
+     *
+     * @return integer The plugin extension ID.
+     *
+     * @since 6.3.0
+     */
+    public function getSefPluginId(): int
+    {
+        $sefPlugin         = ExtensionHelper::getExtensionRecord('sef', 'plugin', 0, 'system');
+        $this->sefPluginId = $sefPlugin ? (int) $sefPlugin->extension_id : 0;
+
+        return $this->sefPluginId;
+    }
+
+    /**
      * Method to save the configuration data.
      *
      * @param   array  $data  An array containing all global config data.
@@ -343,8 +398,8 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
             return false;
         }
 
-        // Check if we can set the Force SSL option
-        if ((int) $data['force_ssl'] !== 0 && (int) $data['force_ssl'] !== (int) $app->get('force_ssl', '0')) {
+        // Check if we can set the Force SSL option unless we are in CLI mode, in which case we skip this check
+        if (!$app->isClient('cli') && (int) $data['force_ssl'] !== 0 && (int) $data['force_ssl'] !== (int) $app->get('force_ssl', '0')) {
             try {
                 // Make an HTTPS request to check if the site is available in HTTPS.
                 $host    = Uri::getInstance()->getHost();
@@ -1222,10 +1277,21 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
 
         $mail = $this->getMailerFactory()->createMailer($config);
 
-        // Prepare email and try to send it
-        $mailer = new MailTemplate(
+        // Determine whether the test mail template overrides the Global Configuration mail settings.
+        $language          = $user->getParam('language', $app->get('language'));
+        // Generate the link
+        $templateUrl = Route::_(
+            'index.php?option=com_mails&task=template.edit&template_id=com_config.test_mail&language=' . $language
+        );
+
+        $templateLink = HTMLHelper::_(
+            'link',
+            $templateUrl,
+            Text::_('COM_CONFIG_SENDMAIL_TEMPLATE_LINK')
+        );
+        $mailer   = new MailTemplate(
             'com_config.test_mail',
-            $user->getParam('language', $app->get('language')),
+            $language,
             $mail,
             $this->getLanguageFactory(),
             $this->getDatabase()
@@ -1239,10 +1305,31 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
         );
         $mailer->addRecipient($user->email, $user->name);
 
+        // Check whether the test mail template overrides the global mail configuration.
+        $mailTemplateConfig = ComponentHelper::getParams('com_mails');
+        $templateModel      = $app->bootComponent('com_mails')
+            ->getMVCFactory()
+            ->createModel('Template', 'Administrator', ['ignore_request' => true]);
+
+        $templateModel->setState('template.template_id', 'com_config.test_mail');
+        $templateModel->setState('template.language', $language);
+
+        $template       = $templateModel->getItem();
+        $templateParams = new Registry($template->params ?? []);
+
+        $usesTemplateConfig = (int) $mailTemplateConfig->get('alternative_mailconfig', 0) === 1
+            && (int) $templateParams->get('alternative_mailconfig', 0) === 1
+            && \in_array($templateParams->get('mailer'), ['smtp', 'sendmail'], true);
+
         try {
             $mailSent = $mailer->send();
         } catch (MailDisabledException | phpMailerException $e) {
-            $app->enqueueMessage($e->getMessage(), 'error');
+            $app->enqueueMessage(
+                $usesTemplateConfig
+                    ? Text::sprintf('COM_CONFIG_SENDMAIL_ERROR_TEMPLATE_CONFIG', $templateLink, $e->getMessage())
+                    : $e->getMessage(),
+                'error'
+            );
 
             return false;
         }
@@ -1250,8 +1337,13 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
         if ($mailSent === true) {
             $methodName = Text::_('COM_CONFIG_SENDMAIL_METHOD_' . strtoupper($mail->Mailer ?? $input->get('mailer')));
 
-            // If Mail send the mail using PHP Mail as fallback.
-            if (($mail->Mailer ?? $app->get('mailer')) !== $app->get('mailer')) {
+            if ($usesTemplateConfig) {
+                $app->enqueueMessage(
+                    Text::sprintf('COM_CONFIG_SENDMAIL_SUCCESS_TEMPLATE_CONFIG', $user->email, $templateLink),
+                    'message'
+                );
+            } elseif (($mail->Mailer ?? $app->get('mailer')) !== $app->get('mailer')) {
+                // If Mail send the mail using PHP Mail as fallback.
                 $app->enqueueMessage(Text::sprintf('COM_CONFIG_SENDMAIL_SUCCESS_FALLBACK', $user->email, $methodName), 'warning');
             } else {
                 $app->enqueueMessage(Text::sprintf('COM_CONFIG_SENDMAIL_SUCCESS', $user->email, $methodName), 'message');
@@ -1260,7 +1352,12 @@ class ApplicationModel extends FormModel implements MailerFactoryAwareInterface,
             return true;
         }
 
-        $app->enqueueMessage(Text::_('COM_CONFIG_SENDMAIL_ERROR'), 'error');
+        $app->enqueueMessage(
+            $usesTemplateConfig
+                ? Text::sprintf('COM_CONFIG_SENDMAIL_ERROR_TEMPLATE_CONFIG', $templateLink, '')
+                : Text::_('COM_CONFIG_SENDMAIL_ERROR'),
+            'error'
+        );
 
         return false;
     }
